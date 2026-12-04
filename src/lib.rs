@@ -1,4 +1,5 @@
 pub mod db;
+pub mod kb;
 pub mod model;
 
 #[derive(Clone, Debug)]
