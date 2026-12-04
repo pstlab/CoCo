@@ -1,4 +1,6 @@
+use crate::CoCoError;
 use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 use std::{collections::HashSet, fmt};
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -112,7 +114,7 @@ pub enum CoCoProperty {
     },
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum CoCoValue {
     Null,
@@ -130,6 +132,82 @@ pub enum CoCoValue {
     ObjectArray(Vec<String>),
 }
 
+// Function to convert a JSON value to a CoCoValue based on the provided CoCoProperty
+pub fn value_from_json(property: &CoCoProperty, raw: &JsonValue) -> Result<CoCoValue, CoCoError> {
+    if raw.is_null() {
+        return Ok(CoCoValue::Null);
+    }
+    match property {
+        CoCoProperty::Bool { .. } => raw.as_bool().map(CoCoValue::Bool).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool, got: {}", raw))),
+        CoCoProperty::Int { min, max, .. } => {
+            let val = raw.as_i64().ok_or_else(|| CoCoError::JsonParseError(format!("Expected int, got: {}", raw)))?;
+            validate_range(val, *min, *max)?;
+            Ok(CoCoValue::Int(val))
+        }
+        CoCoProperty::Float { min, max, .. } => {
+            let val = raw.as_f64().ok_or_else(|| CoCoError::JsonParseError(format!("Expected float, got: {}", raw)))?;
+            validate_range(val, *min, *max)?;
+            Ok(CoCoValue::Float(val))
+        }
+        CoCoProperty::String { .. } => raw.as_str().map(|s| CoCoValue::String(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string, got: {}", raw))),
+        CoCoProperty::Symbol { allowed_values, .. } => {
+            let s = raw.as_str().ok_or_else(|| CoCoError::JsonParseError(format!("Expected symbol, got: {}", raw)))?;
+            validate_symbol(s, allowed_values.as_ref())?;
+            Ok(CoCoValue::Symbol(s.to_owned()))
+        }
+        CoCoProperty::Object { .. } => raw.as_str().map(|s| CoCoValue::Object(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object reference, got: {}", raw))),
+        CoCoProperty::BoolArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_bool).collect::<Option<Vec<_>>>()).map(CoCoValue::BoolArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool array, got: {}", raw))),
+        CoCoProperty::IntArray { min, max, .. } => {
+            let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_i64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected int array, got: {}", raw)))?;
+            for &v in &vals {
+                validate_range(v, *min, *max)?;
+            }
+            Ok(CoCoValue::IntArray(vals))
+        }
+        CoCoProperty::FloatArray { min, max, .. } => {
+            let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_f64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected float array, got: {}", raw)))?;
+            for &v in &vals {
+                validate_range(v, *min, *max)?;
+            }
+            Ok(CoCoValue::FloatArray(vals))
+        }
+        CoCoProperty::StringArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::StringArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string array, got: {}", raw))),
+        CoCoProperty::SymbolArray { allowed_values, .. } => {
+            let vals = raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected symbol array, got: {}", raw)))?;
+            for s in &vals {
+                validate_symbol(s, allowed_values.as_ref())?;
+            }
+            Ok(CoCoValue::SymbolArray(vals))
+        }
+        CoCoProperty::ObjectArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::ObjectArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object array, got: {}", raw))),
+    }
+}
+
+// Helper function to validate a value against optional min and max constraints
+fn validate_range<T: PartialOrd + fmt::Display>(val: T, min: Option<T>, max: Option<T>) -> Result<(), CoCoError> {
+    if let Some(min) = min {
+        if val < min {
+            return Err(CoCoError::InvalidValue(format!("Value {} is less than minimum {}", val, min)));
+        }
+    }
+    if let Some(max) = max {
+        if val > max {
+            return Err(CoCoError::InvalidValue(format!("Value {} is greater than maximum {}", val, max)));
+        }
+    }
+    Ok(())
+}
+
+// Helper function to validate a symbol against an optional set of allowed values
+fn validate_symbol(val: &str, allowed: Option<&HashSet<String>>) -> Result<(), CoCoError> {
+    if let Some(allowed) = allowed {
+        if !allowed.contains(val) {
+            return Err(CoCoError::InvalidValue(format!("Symbol '{}' is not in allowed values", val)));
+        }
+    }
+    Ok(())
+}
+
 impl fmt::Display for CoCoValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -137,15 +215,30 @@ impl fmt::Display for CoCoValue {
             CoCoValue::Bool(b) => write!(f, "{}", b),
             CoCoValue::Int(i) => write!(f, "{}", i),
             CoCoValue::Float(fl) => write!(f, "{}", fl),
-            CoCoValue::String(s) => write!(f, "\"{}\"", s),
+            CoCoValue::String(s) => write!(f, "{:?}", s),
             CoCoValue::Symbol(s) => write!(f, "{}", s),
             CoCoValue::Object(s) => write!(f, "{}", s),
-            CoCoValue::BoolArray(arr) => write!(f, "[{}]", arr.iter().map(|b| b.to_string()).collect::<Vec<String>>().join(", ")),
-            CoCoValue::IntArray(arr) => write!(f, "[{}]", arr.iter().map(|i| i.to_string()).collect::<Vec<String>>().join(", ")),
-            CoCoValue::FloatArray(arr) => write!(f, "[{}]", arr.iter().map(|fl| fl.to_string()).collect::<Vec<String>>().join(", ")),
-            CoCoValue::StringArray(arr) => write!(f, "[{}]", arr.iter().map(|s| format!("\"{}\"", s)).collect::<Vec<String>>().join(", ")),
-            CoCoValue::SymbolArray(arr) => write!(f, "[{}]", arr.iter().map(|s| s.to_string()).collect::<Vec<String>>().join(", ")),
-            CoCoValue::ObjectArray(arr) => write!(f, "[{}]", arr.iter().map(|s| s.to_string()).collect::<Vec<String>>().join(", ")),
+            CoCoValue::BoolArray(arr) => fmt_array(f, arr, false),
+            CoCoValue::IntArray(arr) => fmt_array(f, arr, false),
+            CoCoValue::FloatArray(arr) => fmt_array(f, arr, false),
+            CoCoValue::StringArray(arr) => fmt_array(f, arr, true),
+            CoCoValue::SymbolArray(arr) => fmt_array(f, arr, false),
+            CoCoValue::ObjectArray(arr) => fmt_array(f, arr, false),
         }
     }
+}
+
+fn fmt_array<T: fmt::Display + fmt::Debug>(f: &mut fmt::Formatter<'_>, arr: &[T], quoted: bool) -> fmt::Result {
+    write!(f, "[")?;
+    for (i, item) in arr.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        if quoted {
+            write!(f, "{:?}", item)?;
+        } else {
+            write!(f, "{}", item)?;
+        }
+    }
+    write!(f, "]")
 }
