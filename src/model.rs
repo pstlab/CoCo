@@ -163,6 +163,8 @@ pub struct TimedValue {
     pub timestamp: DateTime<Utc>,
 }
 
+type PropertyMap<'a> = HashMap<&'a str, &'a CoCoProperty>;
+
 fn serialize_id<S>(id: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
@@ -246,7 +248,7 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
     Ok(CoCoObject { id, classes: classes_set, properties, values })
 }
 
-fn resolve_properties<'a>(classes: &HashSet<String>, registry: &'a HashMap<String, CoCoClass>) -> Result<(HashMap<&'a str, &'a CoCoProperty>, HashMap<&'a str, &'a CoCoProperty>), CoCoError> {
+fn resolve_properties<'a>(classes: &HashSet<String>, registry: &'a HashMap<String, CoCoClass>) -> Result<(PropertyMap<'a>, PropertyMap<'a>), CoCoError> {
     let mut static_props = HashMap::new();
     let mut dynamic_props = HashMap::new();
     let mut visited = HashSet::new();
@@ -336,25 +338,25 @@ fn with_property_context(err: CoCoError, prop: &str) -> CoCoError {
 
 // Helper function to validate a value against optional min and max constraints
 fn validate_range<T: PartialOrd + fmt::Display>(val: T, min: Option<T>, max: Option<T>) -> Result<(), CoCoError> {
-    if let Some(min) = min {
-        if val < min {
-            return Err(CoCoError::InvalidValue(format!("Value {} is less than minimum {}", val, min)));
-        }
+    if let Some(min) = min
+        && val < min
+    {
+        return Err(CoCoError::InvalidValue(format!("Value {} is less than minimum {}", val, min)));
     }
-    if let Some(max) = max {
-        if val > max {
-            return Err(CoCoError::InvalidValue(format!("Value {} is greater than maximum {}", val, max)));
-        }
+    if let Some(max) = max
+        && val > max
+    {
+        return Err(CoCoError::InvalidValue(format!("Value {} is greater than maximum {}", val, max)));
     }
     Ok(())
 }
 
 // Helper function to validate a symbol against an optional set of allowed values
 fn validate_symbol(val: &str, allowed: Option<&HashSet<String>>) -> Result<(), CoCoError> {
-    if let Some(allowed) = allowed {
-        if !allowed.contains(val) {
-            return Err(CoCoError::InvalidValue(format!("Symbol '{}' is not in allowed values", val)));
-        }
+    if let Some(allowed) = allowed
+        && !allowed.contains(val)
+    {
+        return Err(CoCoError::InvalidValue(format!("Symbol '{}' is not in allowed values", val)));
     }
     Ok(())
 }
