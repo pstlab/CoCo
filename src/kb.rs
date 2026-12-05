@@ -1,4 +1,4 @@
-use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoValue, TimedValue, resolve_hierarchy};
+use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoValue, TimedValue, resolve_hierarchy};
 use chrono::{DateTime, Utc};
 use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder};
 use std::collections::{HashMap, hash_map::Entry};
@@ -48,41 +48,72 @@ impl KnowledgeBase {
         }
     }
 
+    pub fn get_class(&self, name: &str) -> Result<&CoCoClass, KnowledgeBaseError> {
+        self.classes.get(name).ok_or_else(|| KnowledgeBaseError::ClassNotFound(format!("Class {} not found", name)))
+    }
+
     pub fn add_object(&mut self, object: CoCoObject) -> Result<(), KnowledgeBaseError> {
         let id = object.id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| KnowledgeBaseError::AddObjectError("Object must have a non-empty id".to_owned()))?.to_owned();
+
         if self.objects.contains_key(&id) {
             return Err(KnowledgeBaseError::AddObjectError(format!("Object with id {} already exists", id)));
         }
         if object.classes.is_empty() {
             return Err(KnowledgeBaseError::AddObjectError("Object must belong to at least one class".to_owned()));
         }
-        let hierarchy = resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-        let static_entries: Vec<(&str, &str, &CoCoProperty, &CoCoValue)> = match &object.properties {
-            Some(props) => props.iter().map(|(k, v)| hierarchy.iter().find_map(|c| c.static_properties.as_ref()?.get(k).map(|p| (c.name.as_str(), k.as_str(), p, v))).ok_or_else(|| KnowledgeBaseError::AddObjectError(format!("Unknown static property '{}'", k)))).collect::<Result<_, _>>()?,
-            None => Vec::new(),
-        };
-        let dynamic_entries: Vec<(&str, &str, &CoCoProperty, &TimedValue)> = match &object.values {
-            Some(vals) => vals.iter().map(|(k, tv)| hierarchy.iter().find_map(|c| c.dynamic_properties.as_ref()?.get(k).map(|p| (c.name.as_str(), k.as_str(), p, tv))).ok_or_else(|| KnowledgeBaseError::AddObjectError(format!("Unknown dynamic property '{}'", k)))).collect::<Result<_, _>>()?,
-            None => Vec::new(),
-        };
 
+        let hierarchy = resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+
+        if let Some(props) = &object.properties {
+            for k in props.keys() {
+                if !hierarchy.iter().any(|c| c.static_properties.as_ref().is_some_and(|sp| sp.contains_key(k))) {
+                    return Err(KnowledgeBaseError::AddObjectError(format!("Unknown static property '{}'", k)));
+                }
+            }
+        }
+        if let Some(vals) = &object.values {
+            for k in vals.keys() {
+                if !hierarchy.iter().any(|c| c.dynamic_properties.as_ref().is_some_and(|dp| dp.contains_key(k))) {
+                    return Err(KnowledgeBaseError::AddObjectError(format!("Unknown dynamic property '{}'", k)));
+                }
+            }
+        }
+
+        let now = Utc::now();
         for class in &hierarchy {
             let fact = self.env.fact_builder(&class.name).and_then(|fb| fb.put_symbol("id", &id)).and_then(|fb| fb.assert()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
             self.instances.insert((class.name.clone(), id.clone()), fact);
-        }
-        for (class_name, prop_name, prop, val) in static_entries {
-            let fb = self.env.fact_builder(format!("{class_name}_{prop_name}")).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-            let fact = set_prop(fb, prop, val, None)?.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-            self.values.insert((class_name.to_owned(), id.clone(), prop_name.to_owned()), fact);
-        }
-        for (class_name, prop_name, prop, tv) in dynamic_entries {
-            let fb = self.env.fact_builder(format!("{class_name}_{prop_name}")).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-            let fact = set_prop(fb, prop, &tv.value, Some(tv.timestamp))?.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-            self.values.insert((class_name.to_owned(), id.clone(), prop_name.to_owned()), fact);
+
+            if let Some(sp) = &class.static_properties {
+                for (prop_name, prop) in sp {
+                    let mut fb = self.env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+                    if let Some(v) = object.properties.as_ref().and_then(|m| m.get(prop_name)) {
+                        fb = set_prop(fb, &prop.kind, v, None)?;
+                    }
+                    let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+                    self.values.insert((class.name.clone(), id.clone(), prop_name.clone()), fact);
+                }
+            }
+
+            if let Some(dp) = &class.dynamic_properties {
+                for (prop_name, prop) in dp {
+                    let mut fb = self.env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+                    fb = match object.values.as_ref().and_then(|m| m.get(prop_name)) {
+                        Some(tv) => set_prop(fb, &prop.kind, &tv.value, Some(tv.timestamp))?,
+                        None => fb.put_int("time", now.timestamp()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?,
+                    };
+                    let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+                    self.values.insert((class.name.clone(), id.clone(), prop_name.clone()), fact);
+                }
+            }
         }
 
         self.objects.insert(id, object);
         Ok(())
+    }
+
+    pub fn get_object(&self, id: &str) -> Result<&CoCoObject, KnowledgeBaseError> {
+        self.objects.get(id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", id)))
     }
 }
 
@@ -93,8 +124,8 @@ fn class_deftemplate(class: &CoCoClass) -> String {
 fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_static: bool) -> String {
     let mut def = format!("(deftemplate {}_{} (slot id (type SYMBOL))", class.name, name);
 
-    match property {
-        CoCoProperty::Bool { default, .. } => {
+    match &property.kind {
+        CoCoPropertyKind::Bool { default, .. } => {
             def.push_str(" (slot value (type SYMBOL) (allowed-symbols TRUE FALSE nil)");
             let def_val = match default {
                 Some(true) => "TRUE",
@@ -103,7 +134,7 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
             };
             write!(def, " (default {})", def_val).unwrap();
         }
-        CoCoProperty::Int { default, min, max, .. } => {
+        CoCoPropertyKind::Int { default, min, max, .. } => {
             def.push_str(" (slot value (type INTEGER SYMBOL) (allowed-symbols nil)");
             match default {
                 Some(v) => write!(def, " (default {})", v).unwrap(),
@@ -111,7 +142,7 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
             }
             write_int_range(&mut def, *min, *max);
         }
-        CoCoProperty::Float { default, min, max, .. } => {
+        CoCoPropertyKind::Float { default, min, max, .. } => {
             def.push_str(" (slot value (type FLOAT SYMBOL) (allowed-symbols nil)");
             match default {
                 Some(v) => write!(def, " (default {})", fmt_float(*v)).unwrap(),
@@ -119,14 +150,14 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
             }
             write_float_range(&mut def, *min, *max);
         }
-        CoCoProperty::String { default, .. } => {
+        CoCoPropertyKind::String { default, .. } => {
             def.push_str(" (slot value (type STRING SYMBOL) (allowed-symbols nil)");
             match default {
                 Some(v) => write!(def, " (default {:?})", v).unwrap(),
                 None => def.push_str(" (default nil)"),
             }
         }
-        CoCoProperty::Symbol { default, allowed_values, .. } => {
+        CoCoPropertyKind::Symbol { default, allowed_values, .. } => {
             def.push_str(" (slot value (type SYMBOL)");
             if let Some(allowed) = allowed_values.as_ref().filter(|a| !a.is_empty()) {
                 def.push_str(" (allowed-symbols nil");
@@ -142,14 +173,14 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
                 None => def.push_str(" (default nil)"),
             }
         }
-        CoCoProperty::Object { default, .. } => {
+        CoCoPropertyKind::Object { default, .. } => {
             def.push_str(" (slot value (type SYMBOL)");
             match default {
                 Some(v) => write!(def, " (default {})", v).unwrap(),
                 None => def.push_str(" (default nil)"),
             }
         }
-        CoCoProperty::BoolArray { default, .. } => {
+        CoCoPropertyKind::BoolArray { default, .. } => {
             def.push_str(" (multislot value (type SYMBOL) (allowed-symbols TRUE FALSE)");
             if let Some(vals) = default.as_ref().filter(|v| !v.is_empty()) {
                 def.push_str(" (default");
@@ -159,7 +190,7 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
                 def.push(')');
             }
         }
-        CoCoProperty::IntArray { default, min, max, .. } => {
+        CoCoPropertyKind::IntArray { default, min, max, .. } => {
             def.push_str(" (multislot value (type INTEGER)");
             if let Some(vals) = default.as_ref().filter(|v| !v.is_empty()) {
                 def.push_str(" (default");
@@ -170,7 +201,7 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
             }
             write_int_range(&mut def, *min, *max);
         }
-        CoCoProperty::FloatArray { default, min, max, .. } => {
+        CoCoPropertyKind::FloatArray { default, min, max, .. } => {
             def.push_str(" (multislot value (type FLOAT)");
             if let Some(vals) = default.as_ref().filter(|v| !v.is_empty()) {
                 def.push_str(" (default");
@@ -181,7 +212,7 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
             }
             write_float_range(&mut def, *min, *max);
         }
-        CoCoProperty::StringArray { default, .. } => {
+        CoCoPropertyKind::StringArray { default, .. } => {
             def.push_str(" (multislot value (type STRING)");
             if let Some(vals) = default.as_ref().filter(|v| !v.is_empty()) {
                 def.push_str(" (default");
@@ -191,7 +222,7 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
                 def.push(')');
             }
         }
-        CoCoProperty::SymbolArray { default, allowed_values, .. } => {
+        CoCoPropertyKind::SymbolArray { default, allowed_values, .. } => {
             def.push_str(" (multislot value (type SYMBOL)");
             if let Some(allowed) = allowed_values.as_ref().filter(|a| !a.is_empty()) {
                 def.push_str(" (allowed-symbols");
@@ -208,7 +239,7 @@ fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_s
                 def.push(')');
             }
         }
-        CoCoProperty::ObjectArray { default, .. } => {
+        CoCoPropertyKind::ObjectArray { default, .. } => {
             def.push_str(" (multislot value (type SYMBOL)");
             if let Some(vals) = default.as_ref().filter(|v| !v.is_empty()) {
                 def.push_str(" (default");
@@ -265,44 +296,44 @@ fn fmt_float(v: f64) -> String {
     if s.contains('.') { s } else { format!("{}.0", s) }
 }
 
-fn set_prop<S: SlotSetter>(mut setter: S, property: &CoCoProperty, value: &CoCoValue, time: Option<DateTime<Utc>>) -> Result<S, KnowledgeBaseError> {
+fn set_prop<S: SlotSetter>(mut setter: S, prop_kind: &CoCoPropertyKind, value: &CoCoValue, time: Option<DateTime<Utc>>) -> Result<S, KnowledgeBaseError> {
     let err = |msg: &'static str| move |e: ClipsError| KnowledgeBaseError::SetPropertyError(format!("{msg}: {e}"));
 
-    setter = match (property, value) {
-        (CoCoProperty::Bool { .. }, CoCoValue::Bool(b)) => setter.put_symbol("value", if *b { "TRUE" } else { "FALSE" }).map_err(err("Failed to set bool value"))?,
-        (CoCoProperty::Int { .. }, CoCoValue::Int(i)) => setter.put_int("value", *i).map_err(err("Failed to set int value"))?,
-        (CoCoProperty::Float { .. }, CoCoValue::Float(f)) => setter.put_float("value", *f).map_err(err("Failed to set float value"))?,
-        (CoCoProperty::String { .. }, CoCoValue::String(s)) => setter.put_string("value", s).map_err(err("Failed to set string value"))?,
-        (CoCoProperty::Symbol { .. }, CoCoValue::Symbol(s)) => setter.put_symbol("value", s).map_err(err("Failed to set symbol value"))?,
-        (CoCoProperty::Object { .. }, CoCoValue::Object(o)) => setter.put_symbol("value", o).map_err(err("Failed to set object value"))?,
-        (CoCoProperty::Bool { .. } | CoCoProperty::Int { .. } | CoCoProperty::Float { .. } | CoCoProperty::String { .. } | CoCoProperty::Symbol { .. } | CoCoProperty::Object { .. }, CoCoValue::Null) => setter.put_symbol("value", "nil").map_err(err("Failed to set null value"))?,
+    setter = match (prop_kind, value) {
+        (CoCoPropertyKind::Bool { .. }, CoCoValue::Bool(b)) => setter.put_symbol("value", if *b { "TRUE" } else { "FALSE" }).map_err(err("Failed to set bool value"))?,
+        (CoCoPropertyKind::Int { .. }, CoCoValue::Int(i)) => setter.put_int("value", *i).map_err(err("Failed to set int value"))?,
+        (CoCoPropertyKind::Float { .. }, CoCoValue::Float(f)) => setter.put_float("value", *f).map_err(err("Failed to set float value"))?,
+        (CoCoPropertyKind::String { .. }, CoCoValue::String(s)) => setter.put_string("value", s).map_err(err("Failed to set string value"))?,
+        (CoCoPropertyKind::Symbol { .. }, CoCoValue::Symbol(s)) => setter.put_symbol("value", s).map_err(err("Failed to set symbol value"))?,
+        (CoCoPropertyKind::Object { .. }, CoCoValue::Object(o)) => setter.put_symbol("value", o).map_err(err("Failed to set object value"))?,
+        (CoCoPropertyKind::Bool { .. } | CoCoPropertyKind::Int { .. } | CoCoPropertyKind::Float { .. } | CoCoPropertyKind::String { .. } | CoCoPropertyKind::Symbol { .. } | CoCoPropertyKind::Object { .. }, CoCoValue::Null) => setter.put_symbol("value", "nil").map_err(err("Failed to set null value"))?,
 
-        (CoCoProperty::BoolArray { .. }, CoCoValue::BoolArray(arr)) => {
+        (CoCoPropertyKind::BoolArray { .. }, CoCoValue::BoolArray(arr)) => {
             let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
             let mf = arr.iter().try_fold(bld, |b, &v| b.put_symbol(if v { "TRUE" } else { "FALSE" })).map_err(err("Failed to build bool array"))?.create();
             setter.put_multifield("value", &mf).map_err(err("Failed to set bool array value"))?
         }
-        (CoCoProperty::IntArray { .. }, CoCoValue::IntArray(arr)) => {
+        (CoCoPropertyKind::IntArray { .. }, CoCoValue::IntArray(arr)) => {
             let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
             let mf = arr.iter().fold(bld, |b, &v| b.put_int(v)).create();
             setter.put_multifield("value", &mf).map_err(err("Failed to set int array value"))?
         }
-        (CoCoProperty::FloatArray { .. }, CoCoValue::FloatArray(arr)) => {
+        (CoCoPropertyKind::FloatArray { .. }, CoCoValue::FloatArray(arr)) => {
             let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
             let mf = arr.iter().fold(bld, |b, &v| b.put_float(v)).create();
             setter.put_multifield("value", &mf).map_err(err("Failed to set float array value"))?
         }
-        (CoCoProperty::StringArray { .. }, CoCoValue::StringArray(arr)) => {
+        (CoCoPropertyKind::StringArray { .. }, CoCoValue::StringArray(arr)) => {
             let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
             let mf = arr.iter().try_fold(bld, |b, s| b.put_string(s)).map_err(err("Failed to build string array"))?.create();
             setter.put_multifield("value", &mf).map_err(err("Failed to set string array value"))?
         }
-        (CoCoProperty::SymbolArray { .. }, CoCoValue::SymbolArray(arr)) | (CoCoProperty::ObjectArray { .. }, CoCoValue::ObjectArray(arr)) => {
+        (CoCoPropertyKind::SymbolArray { .. }, CoCoValue::SymbolArray(arr)) | (CoCoPropertyKind::ObjectArray { .. }, CoCoValue::ObjectArray(arr)) => {
             let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
             let mf = arr.iter().try_fold(bld, |b, s| b.put_symbol(s)).map_err(err("Failed to build symbol/object array"))?.create();
             setter.put_multifield("value", &mf).map_err(err("Failed to set symbol/object array value"))?
         }
-        (CoCoProperty::BoolArray { .. } | CoCoProperty::IntArray { .. } | CoCoProperty::FloatArray { .. } | CoCoProperty::StringArray { .. } | CoCoProperty::SymbolArray { .. } | CoCoProperty::ObjectArray { .. }, CoCoValue::Null) => {
+        (CoCoPropertyKind::BoolArray { .. } | CoCoPropertyKind::IntArray { .. } | CoCoPropertyKind::FloatArray { .. } | CoCoPropertyKind::StringArray { .. } | CoCoPropertyKind::SymbolArray { .. } | CoCoPropertyKind::ObjectArray { .. }, CoCoValue::Null) => {
             let mf = setter.multifield_builder(0).map_err(err("Failed to create empty multifield builder"))?.create();
             setter.put_multifield("value", &mf).map_err(err("Failed to set empty array value"))?
         }
@@ -374,8 +405,12 @@ pub enum KnowledgeBaseError {
     CreationError(String),
     // Error adding a class to the knowledge base
     AddClassError(String),
+    // Class not found in the knowledge base
+    ClassNotFound(String),
     // Error adding an object to the knowledge base
     AddObjectError(String),
+    // Object not found in the knowledge base
+    ObjectNotFound(String),
     // Error setting a property value in the knowledge base
     SetPropertyError(String),
 }

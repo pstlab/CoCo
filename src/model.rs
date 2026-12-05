@@ -29,16 +29,20 @@ pub struct CoCoObject {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
-#[serde(tag = "type")]
-pub enum CoCoProperty {
-    #[serde(rename = "bool")]
+pub struct CoCoProperty {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(flatten)]
+    pub kind: CoCoPropertyKind,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum CoCoPropertyKind {
     Bool {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "int")]
     Int {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<i64>,
@@ -46,10 +50,7 @@ pub enum CoCoProperty {
         min: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "float")]
     Float {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<f64>,
@@ -57,41 +58,26 @@ pub enum CoCoProperty {
         min: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "string")]
     String {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "symbol")]
     Symbol {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         allowed_values: Option<HashSet<String>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "object")]
     Object {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<String>,
         classes: Vec<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "bool-array")]
     BoolArray {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<bool>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "int-array")]
     IntArray {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<i64>>,
@@ -99,10 +85,7 @@ pub enum CoCoProperty {
         min: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "float-array")]
     FloatArray {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<f64>>,
@@ -110,33 +93,41 @@ pub enum CoCoProperty {
         min: Option<f64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "string-array")]
     StringArray {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<String>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "symbol-array")]
     SymbolArray {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         allowed_values: Option<HashSet<String>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
-    #[serde(rename = "object-array")]
     ObjectArray {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<String>>,
         classes: Vec<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
     },
+}
+
+impl CoCoProperty {
+    pub fn default_value(&self) -> CoCoValue {
+        match &self.kind {
+            CoCoPropertyKind::Bool { default, .. } => default.map_or(CoCoValue::Null, CoCoValue::Bool),
+            CoCoPropertyKind::Int { default, .. } => default.map_or(CoCoValue::Null, CoCoValue::Int),
+            CoCoPropertyKind::Float { default, .. } => default.map_or(CoCoValue::Null, CoCoValue::Float),
+            CoCoPropertyKind::String { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::String),
+            CoCoPropertyKind::Symbol { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::Symbol),
+            CoCoPropertyKind::Object { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::Object),
+            CoCoPropertyKind::BoolArray { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::BoolArray),
+            CoCoPropertyKind::IntArray { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::IntArray),
+            CoCoPropertyKind::FloatArray { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::FloatArray),
+            CoCoPropertyKind::StringArray { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::StringArray),
+            CoCoPropertyKind::SymbolArray { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::SymbolArray),
+            CoCoPropertyKind::ObjectArray { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::ObjectArray),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq)]
@@ -259,49 +250,49 @@ pub fn value_from_json(raw: &JsonValue, property: &CoCoProperty) -> Result<CoCoV
     if raw.is_null() {
         return Ok(CoCoValue::Null);
     }
-    match property {
-        CoCoProperty::Bool { .. } => raw.as_bool().map(CoCoValue::Bool).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool, got: {}", raw))),
-        CoCoProperty::Int { min, max, .. } => {
+    match &property.kind {
+        CoCoPropertyKind::Bool { .. } => raw.as_bool().map(CoCoValue::Bool).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool, got: {}", raw))),
+        CoCoPropertyKind::Int { min, max, .. } => {
             let val = raw.as_i64().ok_or_else(|| CoCoError::JsonParseError(format!("Expected int, got: {}", raw)))?;
             validate_range(val, *min, *max)?;
             Ok(CoCoValue::Int(val))
         }
-        CoCoProperty::Float { min, max, .. } => {
+        CoCoPropertyKind::Float { min, max, .. } => {
             let val = raw.as_f64().ok_or_else(|| CoCoError::JsonParseError(format!("Expected float, got: {}", raw)))?;
             validate_range(val, *min, *max)?;
             Ok(CoCoValue::Float(val))
         }
-        CoCoProperty::String { .. } => raw.as_str().map(|s| CoCoValue::String(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string, got: {}", raw))),
-        CoCoProperty::Symbol { allowed_values, .. } => {
+        CoCoPropertyKind::String { .. } => raw.as_str().map(|s| CoCoValue::String(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string, got: {}", raw))),
+        CoCoPropertyKind::Symbol { allowed_values, .. } => {
             let s = raw.as_str().ok_or_else(|| CoCoError::JsonParseError(format!("Expected symbol, got: {}", raw)))?;
             validate_symbol(s, allowed_values.as_ref())?;
             Ok(CoCoValue::Symbol(s.to_owned()))
         }
-        CoCoProperty::Object { .. } => raw.as_str().map(|s| CoCoValue::Object(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object reference, got: {}", raw))),
-        CoCoProperty::BoolArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_bool).collect::<Option<Vec<_>>>()).map(CoCoValue::BoolArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool array, got: {}", raw))),
-        CoCoProperty::IntArray { min, max, .. } => {
+        CoCoPropertyKind::Object { .. } => raw.as_str().map(|s| CoCoValue::Object(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object reference, got: {}", raw))),
+        CoCoPropertyKind::BoolArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_bool).collect::<Option<Vec<_>>>()).map(CoCoValue::BoolArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool array, got: {}", raw))),
+        CoCoPropertyKind::IntArray { min, max, .. } => {
             let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_i64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected int array, got: {}", raw)))?;
             for &v in &vals {
                 validate_range(v, *min, *max)?;
             }
             Ok(CoCoValue::IntArray(vals))
         }
-        CoCoProperty::FloatArray { min, max, .. } => {
+        CoCoPropertyKind::FloatArray { min, max, .. } => {
             let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_f64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected float array, got: {}", raw)))?;
             for &v in &vals {
                 validate_range(v, *min, *max)?;
             }
             Ok(CoCoValue::FloatArray(vals))
         }
-        CoCoProperty::StringArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::StringArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string array, got: {}", raw))),
-        CoCoProperty::SymbolArray { allowed_values, .. } => {
+        CoCoPropertyKind::StringArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::StringArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string array, got: {}", raw))),
+        CoCoPropertyKind::SymbolArray { allowed_values, .. } => {
             let vals = raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected symbol array, got: {}", raw)))?;
             for s in &vals {
                 validate_symbol(s, allowed_values.as_ref())?;
             }
             Ok(CoCoValue::SymbolArray(vals))
         }
-        CoCoProperty::ObjectArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::ObjectArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object reference array, got: {}", raw))),
+        CoCoPropertyKind::ObjectArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::ObjectArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object reference array, got: {}", raw))),
     }
 }
 
@@ -379,9 +370,15 @@ mod tests {
 
     fn sample_classes() -> HashMap<String, CoCoClass> {
         let mut static_properties = HashMap::new();
-        static_properties.insert("count".to_string(), CoCoProperty::Int { default: None, min: Some(0), max: Some(10), description: None });
+        static_properties.insert(
+            "count".to_string(),
+            CoCoProperty {
+                description: Some("A count property".to_string()),
+                kind: CoCoPropertyKind::Int { default: Some(0), min: Some(0), max: Some(10) },
+            },
+        );
         let mut dynamic_properties = HashMap::new();
-        dynamic_properties.insert("active".to_string(), CoCoProperty::Bool { default: None, description: None });
+        dynamic_properties.insert("active".to_string(), CoCoProperty { description: None, kind: CoCoPropertyKind::Bool { default: None } });
         let mut classes = HashMap::new();
         classes.insert(
             "Device".to_string(),
@@ -437,7 +434,10 @@ mod tests {
 
     #[test]
     fn object_array_error_matches_object_reference_terminology() {
-        let prop = CoCoProperty::ObjectArray { default: None, classes: vec!["Device".to_string()], description: None };
+        let prop = CoCoProperty {
+            description: None,
+            kind: CoCoPropertyKind::ObjectArray { default: None, classes: vec!["Device".to_string()] },
+        };
         let err = value_from_json(&json!([1]), &prop).unwrap_err();
         assert!(matches!(err, CoCoError::JsonParseError(msg) if msg == "Expected object reference array, got: [1]"));
     }
