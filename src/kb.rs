@@ -1,4 +1,4 @@
-use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoValue, resolve_hierarchy};
+use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoValue, TimedValue, resolve_hierarchy};
 use chrono::{DateTime, Utc};
 use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -88,6 +88,40 @@ impl KnowledgeBase {
             assert_class_facts(&mut self.env, &mut self.instances, &mut self.values, class, object_id, object, now)?;
         }
         object.classes.insert(class_name.to_string());
+        Ok(())
+    }
+
+    pub fn set_values(&mut self, object_id: &str, properties: &HashMap<String, CoCoValue>) -> Result<(), KnowledgeBaseError> {
+        let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", object_id)))?;
+        let now = Utc::now();
+        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))? {
+            if let Some(static_props) = &class.static_properties {
+                for (prop_name, prop) in static_props {
+                    if let Some(value) = properties.get(prop_name) {
+                        let key = (class.name.clone(), object_id.to_owned(), prop_name.clone());
+                        let fact = self.values.get(&key).ok_or_else(|| KnowledgeBaseError::SetPropertyError(format!("Fact for property {} of object {} not found", prop_name, object_id)))?;
+                        let mut modifier = self.env.fact_modifier(fact).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        modifier = set_prop(modifier, &prop.kind, value, None)?;
+                        let fact = modifier.modify().map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        object.properties.get_or_insert_with(HashMap::new).insert(prop_name.clone(), value.clone());
+                        self.values.insert(key, fact);
+                    }
+                }
+            }
+            if let Some(dynamic_props) = &class.dynamic_properties {
+                for (prop_name, prop) in dynamic_props {
+                    if let Some(value) = properties.get(prop_name) {
+                        let key = (class.name.clone(), object_id.to_owned(), prop_name.clone());
+                        let fact = self.values.get(&key).ok_or_else(|| KnowledgeBaseError::SetPropertyError(format!("Fact for property {} of object {} not found", prop_name, object_id)))?;
+                        let mut modifier = self.env.fact_modifier(fact).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        modifier = set_prop(modifier, &prop.kind, value, Some(now))?;
+                        let fact = modifier.modify().map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        object.values.get_or_insert_with(HashMap::new).insert(prop_name.clone(), TimedValue { value: value.clone(), timestamp: now });
+                        self.values.insert(key, fact);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
