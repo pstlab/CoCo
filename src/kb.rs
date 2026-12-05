@@ -1,6 +1,6 @@
 use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoValue, TimedValue, resolve_hierarchy};
 use chrono::{DateTime, Utc};
-use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder};
+use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt::Write;
 
@@ -52,7 +52,7 @@ impl KnowledgeBase {
         self.classes.get(name).ok_or_else(|| KnowledgeBaseError::ClassNotFound(format!("Class {} not found", name)))
     }
 
-    pub fn add_object(&mut self, object: CoCoObject) -> Result<(), KnowledgeBaseError> {
+    pub fn add_object(&mut self, mut object: CoCoObject) -> Result<(), KnowledgeBaseError> {
         let id = object.id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| KnowledgeBaseError::AddObjectError("Object must have a non-empty id".to_owned()))?.to_owned();
 
         if self.objects.contains_key(&id) {
@@ -64,7 +64,7 @@ impl KnowledgeBase {
 
         let now = Utc::now();
         for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))? {
-            assert_class_facts(&mut self.env, &mut self.instances, &mut self.values, class, &id, &object, now)?;
+            assert_class_facts(&mut self.env, &mut self.instances, &mut self.values, class, &id, &mut object, now)?;
         }
         self.objects.insert(id, object);
         Ok(())
@@ -126,7 +126,7 @@ impl KnowledgeBase {
     }
 }
 
-fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, String), Fact>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &CoCoObject, now: DateTime<Utc>) -> Result<(), KnowledgeBaseError> {
+fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, String), Fact>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: DateTime<Utc>) -> Result<(), KnowledgeBaseError> {
     let instance_key = (class.name.clone(), object_id.to_owned());
     if instances.contains_key(&instance_key) {
         return Ok(());
@@ -140,6 +140,8 @@ fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, St
             let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", object_id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
             if let Some(v) = object.properties.as_ref().and_then(|m| m.get(prop_name)) {
                 fb = set_prop(fb, &prop.kind, v, None)?;
+            } else {
+                object.properties.get_or_insert_with(HashMap::new).insert(prop_name.clone(), prop.kind.default_value());
             }
             let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
             values.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);
@@ -151,7 +153,10 @@ fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, St
             let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", object_id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
             fb = match object.values.as_ref().and_then(|m| m.get(prop_name)) {
                 Some(tv) => set_prop(fb, &prop.kind, &tv.value, Some(tv.timestamp))?,
-                None => fb.put_int("time", now.timestamp()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?,
+                None => {
+                    object.values.get_or_insert_with(HashMap::new).insert(prop_name.clone(), TimedValue { value: prop.kind.default_value(), timestamp: now });
+                    fb.put_int("time", now.timestamp()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?
+                }
             };
             let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
             values.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);

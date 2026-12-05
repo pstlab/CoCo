@@ -111,9 +111,9 @@ pub enum CoCoPropertyKind {
     },
 }
 
-impl CoCoProperty {
+impl CoCoPropertyKind {
     pub fn default_value(&self) -> CoCoValue {
-        match &self.kind {
+        match &self {
             CoCoPropertyKind::Bool { default, .. } => default.map_or(CoCoValue::Null, CoCoValue::Bool),
             CoCoPropertyKind::Int { default, .. } => default.map_or(CoCoValue::Null, CoCoValue::Int),
             CoCoPropertyKind::Float { default, .. } => default.map_or(CoCoValue::Null, CoCoValue::Float),
