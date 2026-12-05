@@ -1,5 +1,6 @@
-use crate::model::{CoCoClass, CoCoObject, CoCoProperty};
-use clips::{Environment, Fact};
+use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoValue};
+use chrono::{DateTime, Utc};
+use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder};
 use std::collections::{HashMap, hash_map::Entry};
 use std::fmt::Write;
 
@@ -227,10 +228,117 @@ fn fmt_float(v: f64) -> String {
     if s.contains('.') { s } else { format!("{}.0", s) }
 }
 
+fn set_prop<S: SlotSetter>(mut setter: S, property: &CoCoProperty, value: &CoCoValue, time: Option<DateTime<Utc>>) -> Result<S, KnowledgeBaseError> {
+    let err = |msg: &'static str| move |e: ClipsError| KnowledgeBaseError::SetPropertyError(format!("{msg}: {e}"));
+
+    setter = match (property, value) {
+        (CoCoProperty::Bool { .. }, CoCoValue::Bool(b)) => setter.put_symbol("value", if *b { "TRUE" } else { "FALSE" }).map_err(err("Failed to set bool value"))?,
+        (CoCoProperty::Int { .. }, CoCoValue::Int(i)) => setter.put_int("value", *i).map_err(err("Failed to set int value"))?,
+        (CoCoProperty::Float { .. }, CoCoValue::Float(f)) => setter.put_float("value", *f).map_err(err("Failed to set float value"))?,
+        (CoCoProperty::String { .. }, CoCoValue::String(s)) => setter.put_string("value", s).map_err(err("Failed to set string value"))?,
+        (CoCoProperty::Symbol { .. }, CoCoValue::Symbol(s)) => setter.put_symbol("value", s).map_err(err("Failed to set symbol value"))?,
+        (CoCoProperty::Object { .. }, CoCoValue::Object(o)) => setter.put_symbol("value", o).map_err(err("Failed to set object value"))?,
+        (CoCoProperty::Bool { .. } | CoCoProperty::Int { .. } | CoCoProperty::Float { .. } | CoCoProperty::String { .. } | CoCoProperty::Symbol { .. } | CoCoProperty::Object { .. }, CoCoValue::Null) => setter.put_symbol("value", "nil").map_err(err("Failed to set null value"))?,
+
+        (CoCoProperty::BoolArray { .. }, CoCoValue::BoolArray(arr)) => {
+            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
+            let mf = arr.iter().try_fold(bld, |b, &v| b.put_symbol(if v { "TRUE" } else { "FALSE" })).map_err(err("Failed to build bool array"))?.create();
+            setter.put_multifield("value", &mf).map_err(err("Failed to set bool array value"))?
+        }
+        (CoCoProperty::IntArray { .. }, CoCoValue::IntArray(arr)) => {
+            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
+            let mf = arr.iter().fold(bld, |b, &v| b.put_int(v)).create();
+            setter.put_multifield("value", &mf).map_err(err("Failed to set int array value"))?
+        }
+        (CoCoProperty::FloatArray { .. }, CoCoValue::FloatArray(arr)) => {
+            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
+            let mf = arr.iter().fold(bld, |b, &v| b.put_float(v)).create();
+            setter.put_multifield("value", &mf).map_err(err("Failed to set float array value"))?
+        }
+        (CoCoProperty::StringArray { .. }, CoCoValue::StringArray(arr)) => {
+            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
+            let mf = arr.iter().try_fold(bld, |b, s| b.put_string(s)).map_err(err("Failed to build string array"))?.create();
+            setter.put_multifield("value", &mf).map_err(err("Failed to set string array value"))?
+        }
+        (CoCoProperty::SymbolArray { .. }, CoCoValue::SymbolArray(arr)) | (CoCoProperty::ObjectArray { .. }, CoCoValue::ObjectArray(arr)) => {
+            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
+            let mf = arr.iter().try_fold(bld, |b, s| b.put_symbol(s)).map_err(err("Failed to build symbol/object array"))?.create();
+            setter.put_multifield("value", &mf).map_err(err("Failed to set symbol/object array value"))?
+        }
+        (CoCoProperty::BoolArray { .. } | CoCoProperty::IntArray { .. } | CoCoProperty::FloatArray { .. } | CoCoProperty::StringArray { .. } | CoCoProperty::SymbolArray { .. } | CoCoProperty::ObjectArray { .. }, CoCoValue::Null) => {
+            let mf = setter.multifield_builder(0).map_err(err("Failed to create empty multifield builder"))?.create();
+            setter.put_multifield("value", &mf).map_err(err("Failed to set empty array value"))?
+        }
+
+        _ => return Err(KnowledgeBaseError::SetPropertyError("Type mismatch between property and value".to_owned())),
+    };
+
+    if let Some(t) = time {
+        setter = setter.put_int("time", t.timestamp()).map_err(err("Failed to set time value"))?;
+    }
+
+    Ok(setter)
+}
+
+trait SlotSetter: Sized {
+    fn put_int(self, slot: &str, value: i64) -> Result<Self, ClipsError>;
+    fn put_float(self, slot: &str, value: f64) -> Result<Self, ClipsError>;
+    fn put_string(self, slot: &str, value: &str) -> Result<Self, ClipsError>;
+    fn put_symbol(self, slot: &str, value: &str) -> Result<Self, ClipsError>;
+    fn put_multifield(self, slot: &str, value: &Multifield) -> Result<Self, ClipsError>;
+    fn multifield_builder(&mut self, size: usize) -> Result<MultifieldBuilder<'_>, ClipsError>;
+}
+
+impl SlotSetter for FactBuilder<'_> {
+    fn put_int(self, slot: &str, value: i64) -> Result<Self, ClipsError> {
+        FactBuilder::put_int(self, slot, value)
+    }
+    fn put_float(self, slot: &str, value: f64) -> Result<Self, ClipsError> {
+        FactBuilder::put_float(self, slot, value)
+    }
+    fn put_string(self, slot: &str, value: &str) -> Result<Self, ClipsError> {
+        FactBuilder::put_string(self, slot, value)
+    }
+    fn put_symbol(self, slot: &str, value: &str) -> Result<Self, ClipsError> {
+        FactBuilder::put_symbol(self, slot, value)
+    }
+    fn put_multifield(self, slot: &str, value: &Multifield) -> Result<Self, ClipsError> {
+        FactBuilder::put_multifield(self, slot, value)
+    }
+    fn multifield_builder(&mut self, size: usize) -> Result<MultifieldBuilder<'_>, ClipsError> {
+        FactBuilder::multifield_builder(self, size)
+    }
+}
+
+impl SlotSetter for FactModifier<'_> {
+    fn put_int(self, slot: &str, value: i64) -> Result<Self, ClipsError> {
+        FactModifier::put_int(self, slot, value)
+    }
+    fn put_float(self, slot: &str, value: f64) -> Result<Self, ClipsError> {
+        FactModifier::put_float(self, slot, value)
+    }
+    fn put_string(self, slot: &str, value: &str) -> Result<Self, ClipsError> {
+        FactModifier::put_string(self, slot, value)
+    }
+    fn put_symbol(self, slot: &str, value: &str) -> Result<Self, ClipsError> {
+        FactModifier::put_symbol(self, slot, value)
+    }
+    fn put_multifield(self, slot: &str, value: &Multifield) -> Result<Self, ClipsError> {
+        FactModifier::put_multifield(self, slot, value)
+    }
+    fn multifield_builder(&mut self, size: usize) -> Result<MultifieldBuilder<'_>, ClipsError> {
+        FactModifier::multifield_builder(self, size)
+    }
+}
+
 #[derive(Debug)]
 pub enum KnowledgeBaseError {
     // Error creating the knowledge base
     CreationError(String),
     // Error adding a class to the knowledge base
     AddClassError(String),
+    // Error adding an object to the knowledge base
+    AddObjectError(String),
+    // Error setting a property value in the knowledge base
+    SetPropertyError(String),
 }

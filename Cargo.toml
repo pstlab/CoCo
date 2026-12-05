@@ -22,7 +22,7 @@ mongodb = ["dep:mongodb"]
 server = []
 
 [dependencies]
-clips-rs = "0.1.4"
+clips-rs = "0.1.5"
 chrono = { version = "0.4.45", features = ["serde"] }
 serde = "1.0.229"
 serde_json = "1.0.154"

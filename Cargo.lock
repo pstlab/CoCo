@@ -207,18 +207,18 @@ dependencies = [
 
 [[package]]
 name = "clips-rs"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab251d871ad794a238dd7d90e793719024ce16e3863f89c98f705810192c177b"
+checksum = "dc504d4ff4df119697fa45ccf96f4d297284b413bfc5e3249e5559be1fc915ef"
 dependencies = [
  "clips-rs-sys",
 ]
 
 [[package]]
 name = "clips-rs-sys"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72c054a8921570a979f94764de4c6b0414def2d4a0bfe97026fdf826f8ce6e78"
+checksum = "20850170232794765fcfbcb4286ec80ad1f5cae29d84d7942b16e81efd484743"
 dependencies = [
  "bindgen",
  "cc",
