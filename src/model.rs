@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
 };
 
@@ -163,8 +163,6 @@ pub struct TimedValue {
     pub timestamp: DateTime<Utc>,
 }
 
-type PropertyMap<'a> = HashMap<&'a str, &'a CoCoProperty>;
-
 fn serialize_id<S>(id: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
@@ -188,25 +186,21 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
     };
     let mut classes_set = HashSet::new();
     for class_name in class_names {
-        if let Some(class_name_str) = class_name.as_str() {
-            classes_set.insert(class_name_str.to_string());
-        } else {
+        let Some(class_name_str) = class_name.as_str() else {
             return Err(CoCoError::JsonParseError(format!("Expected string in 'classes' array, got: {}", class_name)));
-        }
+        };
+        classes_set.insert(class_name_str.to_string());
     }
 
-    let (static_props, dynamic_props) = resolve_properties(&classes_set, classes)?;
+    let hierarchy = resolve_hierarchy(&classes_set, classes)?;
 
     let properties = match raw.get("properties") {
         None | Some(JsonValue::Null) => None,
         Some(JsonValue::Object(props)) => {
             let mut map = HashMap::new();
             for (k, v) in props {
-                if let Some(prop_def) = static_props.get(k.as_str()) {
-                    map.insert(k.clone(), value_from_json(v, prop_def).map_err(|e| with_property_context(e, k))?);
-                } else {
-                    return Err(CoCoError::InvalidValue(format!("Unknown static property '{}'", k)));
-                }
+                let prop_def = hierarchy.iter().find_map(|c| c.static_properties.as_ref()?.get(k)).ok_or_else(|| CoCoError::InvalidValue(format!("Unknown static property '{}'", k)))?;
+                map.insert(k.clone(), value_from_json(v, prop_def).map_err(|e| with_property_context(e, k))?);
             }
             Some(map)
         }
@@ -218,27 +212,20 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
         Some(JsonValue::Object(vals)) => {
             let mut map = HashMap::new();
             for (k, v) in vals {
-                if let Some(prop_def) = dynamic_props.get(k.as_str()) {
-                    if let Some(value_obj) = v.as_object() {
-                        if let (Some(value), Some(timestamp)) = (value_obj.get("value"), value_obj.get("timestamp")) {
-                            let timestamp_str = timestamp.as_str().ok_or_else(|| CoCoError::JsonParseError(format!("Expected RFC3339 string for 'timestamp' of dynamic property '{}', got: {}", k, timestamp)))?;
-                            let timestamp_parsed = DateTime::parse_from_rfc3339(timestamp_str).map_err(|e| CoCoError::JsonParseError(format!("Invalid RFC3339 'timestamp' for dynamic property '{}': {}", k, e)))?.with_timezone(&Utc);
-                            map.insert(
-                                k.clone(),
-                                TimedValue {
-                                    value: value_from_json(value, prop_def).map_err(|e| with_property_context(e, k))?,
-                                    timestamp: timestamp_parsed,
-                                },
-                            );
-                        } else {
-                            return Err(CoCoError::JsonParseError(format!("Missing 'value' or 'timestamp' for dynamic property '{}'", k)));
-                        }
-                    } else {
-                        return Err(CoCoError::JsonParseError(format!("Expected object for dynamic property '{}', got: {}", k, v)));
-                    }
-                } else {
-                    return Err(CoCoError::InvalidValue(format!("Unknown dynamic property '{}'", k)));
-                }
+                let prop_def = hierarchy.iter().find_map(|c| c.dynamic_properties.as_ref()?.get(k)).ok_or_else(|| CoCoError::InvalidValue(format!("Unknown dynamic property '{}'", k)))?;
+                let value_obj = v.as_object().ok_or_else(|| CoCoError::JsonParseError(format!("Expected object for dynamic property '{}', got: {}", k, v)))?;
+                let (Some(value), Some(timestamp)) = (value_obj.get("value"), value_obj.get("timestamp")) else {
+                    return Err(CoCoError::JsonParseError(format!("Missing 'value' or 'timestamp' for dynamic property '{}'", k)));
+                };
+                let timestamp_str = timestamp.as_str().ok_or_else(|| CoCoError::JsonParseError(format!("Expected RFC3339 string for 'timestamp' of dynamic property '{}', got: {}", k, timestamp)))?;
+                let timestamp_parsed = DateTime::parse_from_rfc3339(timestamp_str).map_err(|e| CoCoError::JsonParseError(format!("Invalid RFC3339 'timestamp' for dynamic property '{}': {}", k, e)))?.with_timezone(&Utc);
+                map.insert(
+                    k.clone(),
+                    TimedValue {
+                        value: value_from_json(value, prop_def).map_err(|e| with_property_context(e, k))?,
+                        timestamp: timestamp_parsed,
+                    },
+                );
             }
             Some(map)
         }
@@ -248,34 +235,23 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
     Ok(CoCoObject { id, classes: classes_set, properties, values })
 }
 
-fn resolve_properties<'a>(classes: &HashSet<String>, registry: &'a HashMap<String, CoCoClass>) -> Result<(PropertyMap<'a>, PropertyMap<'a>), CoCoError> {
-    let mut static_props = HashMap::new();
-    let mut dynamic_props = HashMap::new();
+pub(super) fn resolve_hierarchy<'a>(classes: &HashSet<String>, registry: &'a HashMap<String, CoCoClass>) -> Result<Vec<&'a CoCoClass>, CoCoError> {
+    let mut result = Vec::new();
     let mut visited = HashSet::new();
-    let mut stack: Vec<&str> = classes.iter().map(String::as_str).collect();
+    let mut queue: VecDeque<&str> = classes.iter().map(String::as_str).collect();
 
-    while let Some(class_name) = stack.pop() {
+    while let Some(class_name) = queue.pop_front() {
         if !visited.insert(class_name) {
             continue;
         }
         let class = registry.get(class_name).ok_or_else(|| CoCoError::InvalidValue(format!("Unknown class '{}'", class_name)))?;
-
-        if let Some(sp) = &class.static_properties {
-            for (k, v) in sp {
-                static_props.entry(k.as_str()).or_insert(v);
-            }
-        }
-        if let Some(dp) = &class.dynamic_properties {
-            for (k, v) in dp {
-                dynamic_props.entry(k.as_str()).or_insert(v);
-            }
-        }
+        result.push(class);
         if let Some(parents) = &class.parents {
-            stack.extend(parents.iter().map(String::as_str));
+            queue.extend(parents.iter().map(String::as_str));
         }
     }
 
-    Ok((static_props, dynamic_props))
+    Ok(result)
 }
 
 // Function to convert a JSON value to a CoCoValue based on the provided CoCoProperty

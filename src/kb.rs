@@ -1,4 +1,4 @@
-use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoValue};
+use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoValue, TimedValue, resolve_hierarchy};
 use chrono::{DateTime, Utc};
 use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder};
 use std::collections::{HashMap, hash_map::Entry};
@@ -46,6 +46,43 @@ impl KnowledgeBase {
                 Ok(())
             }
         }
+    }
+
+    pub fn add_object(&mut self, object: CoCoObject) -> Result<(), KnowledgeBaseError> {
+        let id = object.id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| KnowledgeBaseError::AddObjectError("Object must have a non-empty id".to_owned()))?.to_owned();
+        if self.objects.contains_key(&id) {
+            return Err(KnowledgeBaseError::AddObjectError(format!("Object with id {} already exists", id)));
+        }
+        if object.classes.is_empty() {
+            return Err(KnowledgeBaseError::AddObjectError("Object must belong to at least one class".to_owned()));
+        }
+        let hierarchy = resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+        let static_entries: Vec<(&str, &str, &CoCoProperty, &CoCoValue)> = match &object.properties {
+            Some(props) => props.iter().map(|(k, v)| hierarchy.iter().find_map(|c| c.static_properties.as_ref()?.get(k).map(|p| (c.name.as_str(), k.as_str(), p, v))).ok_or_else(|| KnowledgeBaseError::AddObjectError(format!("Unknown static property '{}'", k)))).collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
+        let dynamic_entries: Vec<(&str, &str, &CoCoProperty, &TimedValue)> = match &object.values {
+            Some(vals) => vals.iter().map(|(k, tv)| hierarchy.iter().find_map(|c| c.dynamic_properties.as_ref()?.get(k).map(|p| (c.name.as_str(), k.as_str(), p, tv))).ok_or_else(|| KnowledgeBaseError::AddObjectError(format!("Unknown dynamic property '{}'", k)))).collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
+
+        for class in &hierarchy {
+            let fact = self.env.fact_builder(&class.name).and_then(|fb| fb.put_symbol("id", &id)).and_then(|fb| fb.assert()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            self.instances.insert((class.name.clone(), id.clone()), fact);
+        }
+        for (class_name, prop_name, prop, val) in static_entries {
+            let fb = self.env.fact_builder(format!("{class_name}_{prop_name}")).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            let fact = set_prop(fb, prop, val, None)?.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            self.values.insert((class_name.to_owned(), id.clone(), prop_name.to_owned()), fact);
+        }
+        for (class_name, prop_name, prop, tv) in dynamic_entries {
+            let fb = self.env.fact_builder(format!("{class_name}_{prop_name}")).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            let fact = set_prop(fb, prop, &tv.value, Some(tv.timestamp))?.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            self.values.insert((class_name.to_owned(), id.clone(), prop_name.to_owned()), fact);
+        }
+
+        self.objects.insert(id, object);
+        Ok(())
     }
 }
 
