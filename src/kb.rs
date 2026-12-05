@@ -1,7 +1,7 @@
-use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoValue, TimedValue, resolve_hierarchy};
+use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoValue, resolve_hierarchy};
 use chrono::{DateTime, Utc};
 use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt::Write;
 
 pub struct KnowledgeBase {
@@ -62,52 +62,10 @@ impl KnowledgeBase {
             return Err(KnowledgeBaseError::AddObjectError("Object must belong to at least one class".to_owned()));
         }
 
-        let hierarchy = resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-
-        if let Some(props) = &object.properties {
-            for k in props.keys() {
-                if !hierarchy.iter().any(|c| c.static_properties.as_ref().is_some_and(|sp| sp.contains_key(k))) {
-                    return Err(KnowledgeBaseError::AddObjectError(format!("Unknown static property '{}'", k)));
-                }
-            }
-        }
-        if let Some(vals) = &object.values {
-            for k in vals.keys() {
-                if !hierarchy.iter().any(|c| c.dynamic_properties.as_ref().is_some_and(|dp| dp.contains_key(k))) {
-                    return Err(KnowledgeBaseError::AddObjectError(format!("Unknown dynamic property '{}'", k)));
-                }
-            }
-        }
-
         let now = Utc::now();
-        for class in &hierarchy {
-            let fact = self.env.fact_builder(&class.name).and_then(|fb| fb.put_symbol("id", &id)).and_then(|fb| fb.assert()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-            self.instances.insert((class.name.clone(), id.clone()), fact);
-
-            if let Some(sp) = &class.static_properties {
-                for (prop_name, prop) in sp {
-                    let mut fb = self.env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-                    if let Some(v) = object.properties.as_ref().and_then(|m| m.get(prop_name)) {
-                        fb = set_prop(fb, &prop.kind, v, None)?;
-                    }
-                    let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-                    self.values.insert((class.name.clone(), id.clone(), prop_name.clone()), fact);
-                }
-            }
-
-            if let Some(dp) = &class.dynamic_properties {
-                for (prop_name, prop) in dp {
-                    let mut fb = self.env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", &id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-                    fb = match object.values.as_ref().and_then(|m| m.get(prop_name)) {
-                        Some(tv) => set_prop(fb, &prop.kind, &tv.value, Some(tv.timestamp))?,
-                        None => fb.put_int("time", now.timestamp()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?,
-                    };
-                    let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-                    self.values.insert((class.name.clone(), id.clone(), prop_name.clone()), fact);
-                }
-            }
+        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))? {
+            assert_class_facts(&mut self.env, &mut self.instances, &mut self.values, class, &id, &object, now)?;
         }
-
         self.objects.insert(id, object);
         Ok(())
     }
@@ -115,6 +73,58 @@ impl KnowledgeBase {
     pub fn get_object(&self, id: &str) -> Result<&CoCoObject, KnowledgeBaseError> {
         self.objects.get(id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", id)))
     }
+
+    pub fn add_class_to_object(&mut self, object_id: &str, class_name: &str) -> Result<(), KnowledgeBaseError> {
+        let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", object_id)))?;
+        if object.classes.contains(class_name) {
+            return Err(KnowledgeBaseError::AddClassError(format!("Object with id {} already belongs to class {}", object_id, class_name)));
+        }
+        if !self.classes.contains_key(class_name) {
+            return Err(KnowledgeBaseError::ClassNotFound(format!("Class {} not found", class_name)));
+        }
+
+        let now = Utc::now();
+        for class in resolve_hierarchy(&HashSet::from([class_name.to_string()]), &self.classes).map_err(|e| KnowledgeBaseError::AddClassError(e.to_string()))? {
+            assert_class_facts(&mut self.env, &mut self.instances, &mut self.values, class, object_id, object, now)?;
+        }
+        object.classes.insert(class_name.to_string());
+        Ok(())
+    }
+}
+
+fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, String), Fact>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &CoCoObject, now: DateTime<Utc>) -> Result<(), KnowledgeBaseError> {
+    let instance_key = (class.name.clone(), object_id.to_owned());
+    if instances.contains_key(&instance_key) {
+        return Ok(());
+    }
+
+    let fact = env.fact_builder(&class.name).and_then(|fb| fb.put_symbol("id", object_id)).and_then(|fb| fb.assert()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+    instances.insert(instance_key, fact);
+
+    if let Some(sp) = &class.static_properties {
+        for (prop_name, prop) in sp {
+            let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", object_id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            if let Some(v) = object.properties.as_ref().and_then(|m| m.get(prop_name)) {
+                fb = set_prop(fb, &prop.kind, v, None)?;
+            }
+            let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            values.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);
+        }
+    }
+
+    if let Some(dp) = &class.dynamic_properties {
+        for (prop_name, prop) in dp {
+            let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", object_id)).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            fb = match object.values.as_ref().and_then(|m| m.get(prop_name)) {
+                Some(tv) => set_prop(fb, &prop.kind, &tv.value, Some(tv.timestamp))?,
+                None => fb.put_int("time", now.timestamp()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?,
+            };
+            let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
+            values.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);
+        }
+    }
+
+    Ok(())
 }
 
 fn class_deftemplate(class: &CoCoClass) -> String {
