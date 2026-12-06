@@ -54,12 +54,12 @@ impl State {
         }
     }
 
-    fn create_rule(&mut self, env: &mut Environment, name: String, rule: CoCoRule) -> Result<(), KnowledgeBaseError> {
-        if self.rules.contains_key(&name) {
-            return Err(KnowledgeBaseError::RuleAlreadyExists(name));
+    fn create_rule(&mut self, env: &mut Environment, rule: CoCoRule) -> Result<(), KnowledgeBaseError> {
+        if self.rules.contains_key(&rule.name) {
+            return Err(KnowledgeBaseError::RuleAlreadyExists(rule.name));
         }
         env.build(&rule.content)?;
-        self.rules.insert(name, rule);
+        self.rules.insert(rule.name.clone(), rule);
         Ok(())
     }
 
@@ -193,11 +193,12 @@ impl KnowledgeBase {
             let state = Rc::new(RefCell::new(State::new(event_tx)));
 
             let udf_state = Rc::clone(&state);
-            env.add_udf("set-values", vec![Type::VOID], 3, u16::MAX, vec![vec![], vec![Type::SYMBOL], vec![Type::SYMBOL, Type::INTEGER]], move |env, ctx| {
+            env.add_udf("set-values", vec![Type::VOID], 3, u16::MAX, vec![vec![Type::SYMBOL], vec![Type::SYMBOL, Type::INTEGER]], move |env, ctx| {
                 let object_id = match ctx.get_next_argument(Type::SYMBOL) {
-                    Some(ClipsValue::Symbol(s)) => s.to_string(),
+                    Some(ClipsValue::Symbol(s)) => s,
                     _ => {
                         error!("Expected symbol for object ID argument in set-values UDF");
+                        ctx.throw_error();
                         return ClipsValue::Void();
                     }
                 };
@@ -207,12 +208,14 @@ impl KnowledgeBase {
                         Ok(ts) => (ts, None),
                         Err(e) => {
                             error!("Invalid timestamp ({i}) in set-values UDF: {e}");
+                            ctx.throw_error();
                             return ClipsValue::Void();
                         }
                     },
                     Some(ClipsValue::Symbol(prop)) => (Timestamp::now(), Some(prop)),
                     _ => {
                         error!("Expected integer (timestamp) or symbol (property name) in set-values UDF");
+                        ctx.throw_error();
                         return ClipsValue::Void();
                     }
                 };
@@ -229,6 +232,7 @@ impl KnowledgeBase {
                                 Some(ClipsValue::Symbol(s)) => s,
                                 _ => {
                                     error!("Expected symbol for property name in set-values UDF");
+                                    ctx.throw_error();
                                     return ClipsValue::Void();
                                 }
                             }
@@ -237,6 +241,7 @@ impl KnowledgeBase {
 
                     let Some(val) = ctx.get_next_argument(Type::BOOLEAN | Type::INTEGER | Type::FLOAT | Type::STRING | Type::SYMBOL | Type::MULTIFIELD) else {
                         error!("Missing value for property '{prop_name}' in set-values UDF");
+                        ctx.throw_error();
                         return ClipsValue::Void();
                     };
 
@@ -245,6 +250,7 @@ impl KnowledgeBase {
 
                 if raw_props.is_empty() {
                     error!("No property/value pairs provided in set-values UDF");
+                    ctx.throw_error();
                     return ClipsValue::Void();
                 }
 
@@ -253,12 +259,14 @@ impl KnowledgeBase {
                     Ok(p) => p,
                     Err(e) => {
                         error!("Failed to convert values for '{object_id}' in set-values UDF: {e:?}");
+                        ctx.throw_error();
                         return ClipsValue::Void();
                     }
                 };
 
                 if let Err(e) = state.set_values(env, &object_id, &properties, Some(timestamp)) {
                     error!("Failed to set values for '{object_id}' in set-values UDF: {e:?}");
+                    ctx.throw_error();
                 }
 
                 ClipsValue::Void()
@@ -274,10 +282,10 @@ impl KnowledgeBase {
                         let _ = reply.send(state.borrow().classes.values().cloned().collect());
                     }
                     KnowledgeBaseCommand::GetClass(name, reply) => {
-                        let _ = reply.send(state.borrow().classes.get(&name).ok_or_else(|| KnowledgeBaseError::ClassNotFound(format!("Class {} not found", name))).cloned());
+                        let _ = reply.send(state.borrow().classes.get(&name).ok_or_else(|| KnowledgeBaseError::ClassNotFound(name)).cloned());
                     }
                     KnowledgeBaseCommand::CreateRule(rule, reply) => {
-                        let res = state.borrow_mut().create_rule(&mut env, rule.name.clone(), rule.clone());
+                        let res = state.borrow_mut().create_rule(&mut env, rule.clone());
                         if res.is_ok() {
                             let _ = env.run(-1);
                         }
@@ -287,7 +295,7 @@ impl KnowledgeBase {
                         let _ = reply.send(state.borrow().rules.values().cloned().collect());
                     }
                     KnowledgeBaseCommand::GetRule(name, reply) => {
-                        let _ = reply.send(state.borrow().rules.get(&name).ok_or_else(|| KnowledgeBaseError::RuleNotFound(format!("Rule {} not found", name))).cloned());
+                        let _ = reply.send(state.borrow().rules.get(&name).ok_or_else(|| KnowledgeBaseError::RuleNotFound(name)).cloned());
                     }
                     KnowledgeBaseCommand::CreateObject(object, reply) => {
                         let res = state.borrow_mut().create_object(&mut env, object);
@@ -300,7 +308,7 @@ impl KnowledgeBase {
                         let _ = reply.send(state.borrow().objects.values().cloned().collect());
                     }
                     KnowledgeBaseCommand::GetObject(id, reply) => {
-                        let _ = reply.send(state.borrow().objects.get(&id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", id))).cloned());
+                        let _ = reply.send(state.borrow().objects.get(&id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(id)).cloned());
                     }
                     KnowledgeBaseCommand::GetObjectsByClasses(class_names, reply) => {
                         let _ = reply.send(state.borrow().get_objects_by_classes(&class_names));
