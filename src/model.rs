@@ -180,17 +180,17 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
     let id = match raw.get("id") {
         None | Some(JsonValue::Null) => None,
         Some(JsonValue::String(s)) => Some(s.clone()),
-        Some(other) => return Err(CoCoError::JsonParseError(format!("Expected string for 'id', got: {}", other))),
+        Some(other) => return Err(CoCoError::JsonParse(format!("Expected string for 'id', got: {}", other))),
     };
     let class_names = match raw.get("classes") {
         Some(JsonValue::Array(arr)) => arr,
-        Some(other) => return Err(CoCoError::JsonParseError(format!("Expected array for 'classes', got: {}", other))),
-        None => return Err(CoCoError::JsonParseError("Missing 'classes' field".to_string())),
+        Some(other) => return Err(CoCoError::JsonParse(format!("Expected array for 'classes', got: {}", other))),
+        None => return Err(CoCoError::JsonParse("Missing 'classes' field".to_string())),
     };
     let mut classes_set = HashSet::new();
     for class_name in class_names {
         let Some(class_name_str) = class_name.as_str() else {
-            return Err(CoCoError::JsonParseError(format!("Expected string in 'classes' array, got: {}", class_name)));
+            return Err(CoCoError::JsonParse(format!("Expected string in 'classes' array, got: {}", class_name)));
         };
         classes_set.insert(class_name_str.to_string());
     }
@@ -203,11 +203,11 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
             let mut map = HashMap::new();
             for (k, v) in props {
                 let prop_def = hierarchy.iter().find_map(|c| c.static_properties.as_ref()?.get(k)).ok_or_else(|| CoCoError::InvalidValue(format!("Unknown static property '{}'", k)))?;
-                map.insert(k.clone(), value_from_json(v, prop_def).map_err(|e| with_property_context(e, k))?);
+                map.insert(k.clone(), value_from_json(v, prop_def).map_err(|e| CoCoError::JsonParse(format!("Invalid value for property '{}': {}", k, e)))?);
             }
             Some(map)
         }
-        Some(other) => return Err(CoCoError::JsonParseError(format!("Expected object for 'properties', got: {}", other))),
+        Some(other) => return Err(CoCoError::JsonParse(format!("Expected object for 'properties', got: {}", other))),
     };
 
     let values = match raw.get("values") {
@@ -216,23 +216,23 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
             let mut map = HashMap::new();
             for (k, v) in vals {
                 let prop_def = hierarchy.iter().find_map(|c| c.dynamic_properties.as_ref()?.get(k)).ok_or_else(|| CoCoError::InvalidValue(format!("Unknown dynamic property '{}'", k)))?;
-                let value_obj = v.as_object().ok_or_else(|| CoCoError::JsonParseError(format!("Expected object for dynamic property '{}', got: {}", k, v)))?;
+                let value_obj = v.as_object().ok_or_else(|| CoCoError::JsonParse(format!("Expected object for dynamic property '{}', got: {}", k, v)))?;
                 let (Some(value), Some(timestamp)) = (value_obj.get("value"), value_obj.get("timestamp")) else {
-                    return Err(CoCoError::JsonParseError(format!("Missing 'value' or 'timestamp' for dynamic property '{}'", k)));
+                    return Err(CoCoError::JsonParse(format!("Missing 'value' or 'timestamp' for dynamic property '{}'", k)));
                 };
-                let timestamp_str = timestamp.as_str().ok_or_else(|| CoCoError::JsonParseError(format!("Expected RFC3339 string for 'timestamp' of dynamic property '{}', got: {}", k, timestamp)))?;
-                let timestamp_parsed: Timestamp = timestamp_str.parse().map_err(|e| CoCoError::JsonParseError(format!("Invalid 'timestamp' for dynamic property '{}': {}", k, e)))?;
+                let timestamp_str = timestamp.as_str().ok_or_else(|| CoCoError::JsonParse(format!("Expected RFC3339 string for 'timestamp' of dynamic property '{}', got: {}", k, timestamp)))?;
+                let timestamp_parsed: Timestamp = timestamp_str.parse().map_err(|e| CoCoError::JsonParse(format!("Invalid 'timestamp' for dynamic property '{}': {}", k, e)))?;
                 map.insert(
                     k.clone(),
                     TimedValue {
-                        value: value_from_json(value, prop_def).map_err(|e| with_property_context(e, k))?,
+                        value: value_from_json(value, prop_def).map_err(|e| CoCoError::JsonParse(format!("Invalid value for property '{}': {}", k, e)))?,
                         timestamp: timestamp_parsed,
                     },
                 );
             }
             Some(map)
         }
-        Some(other) => return Err(CoCoError::JsonParseError(format!("Expected object for 'values', got: {}", other))),
+        Some(other) => return Err(CoCoError::JsonParse(format!("Expected object for 'values', got: {}", other))),
     };
 
     Ok(CoCoObject { id, classes: classes_set, properties, values })
@@ -263,55 +263,48 @@ pub fn value_from_json(raw: &JsonValue, property: &CoCoProperty) -> Result<CoCoV
         return Ok(CoCoValue::Null);
     }
     match &property.kind {
-        CoCoPropertyKind::Bool { .. } => raw.as_bool().map(CoCoValue::Bool).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool, got: {}", raw))),
+        CoCoPropertyKind::Bool { .. } => raw.as_bool().map(CoCoValue::Bool).ok_or_else(|| CoCoError::JsonParse(format!("Expected bool, got: {}", raw))),
         CoCoPropertyKind::Int { min, max, .. } => {
-            let val = raw.as_i64().ok_or_else(|| CoCoError::JsonParseError(format!("Expected int, got: {}", raw)))?;
+            let val = raw.as_i64().ok_or_else(|| CoCoError::JsonParse(format!("Expected int, got: {}", raw)))?;
             validate_range(val, *min, *max)?;
             Ok(CoCoValue::Int(val))
         }
         CoCoPropertyKind::Float { min, max, .. } => {
-            let val = raw.as_f64().ok_or_else(|| CoCoError::JsonParseError(format!("Expected float, got: {}", raw)))?;
+            let val = raw.as_f64().ok_or_else(|| CoCoError::JsonParse(format!("Expected float, got: {}", raw)))?;
             validate_range(val, *min, *max)?;
             Ok(CoCoValue::Float(val))
         }
-        CoCoPropertyKind::String { .. } => raw.as_str().map(|s| CoCoValue::String(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string, got: {}", raw))),
+        CoCoPropertyKind::String { .. } => raw.as_str().map(|s| CoCoValue::String(s.to_owned())).ok_or_else(|| CoCoError::JsonParse(format!("Expected string, got: {}", raw))),
         CoCoPropertyKind::Symbol { allowed_values, .. } => {
-            let s = raw.as_str().ok_or_else(|| CoCoError::JsonParseError(format!("Expected symbol, got: {}", raw)))?;
+            let s = raw.as_str().ok_or_else(|| CoCoError::JsonParse(format!("Expected symbol, got: {}", raw)))?;
             validate_symbol(s, allowed_values.as_ref())?;
             Ok(CoCoValue::Symbol(s.to_owned()))
         }
-        CoCoPropertyKind::Object { .. } => raw.as_str().map(|s| CoCoValue::Object(s.to_owned())).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object reference, got: {}", raw))),
-        CoCoPropertyKind::BoolArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_bool).collect::<Option<Vec<_>>>()).map(CoCoValue::BoolArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected bool array, got: {}", raw))),
+        CoCoPropertyKind::Object { .. } => raw.as_str().map(|s| CoCoValue::Object(s.to_owned())).ok_or_else(|| CoCoError::JsonParse(format!("Expected object reference, got: {}", raw))),
+        CoCoPropertyKind::BoolArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_bool).collect::<Option<Vec<_>>>()).map(CoCoValue::BoolArray).ok_or_else(|| CoCoError::JsonParse(format!("Expected bool array, got: {}", raw))),
         CoCoPropertyKind::IntArray { min, max, .. } => {
-            let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_i64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected int array, got: {}", raw)))?;
+            let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_i64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParse(format!("Expected int array, got: {}", raw)))?;
             for &v in &vals {
                 validate_range(v, *min, *max)?;
             }
             Ok(CoCoValue::IntArray(vals))
         }
         CoCoPropertyKind::FloatArray { min, max, .. } => {
-            let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_f64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected float array, got: {}", raw)))?;
+            let vals = raw.as_array().and_then(|arr| arr.iter().map(JsonValue::as_f64).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParse(format!("Expected float array, got: {}", raw)))?;
             for &v in &vals {
                 validate_range(v, *min, *max)?;
             }
             Ok(CoCoValue::FloatArray(vals))
         }
-        CoCoPropertyKind::StringArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::StringArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected string array, got: {}", raw))),
+        CoCoPropertyKind::StringArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::StringArray).ok_or_else(|| CoCoError::JsonParse(format!("Expected string array, got: {}", raw))),
         CoCoPropertyKind::SymbolArray { allowed_values, .. } => {
-            let vals = raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParseError(format!("Expected symbol array, got: {}", raw)))?;
+            let vals = raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).ok_or_else(|| CoCoError::JsonParse(format!("Expected symbol array, got: {}", raw)))?;
             for s in &vals {
                 validate_symbol(s, allowed_values.as_ref())?;
             }
             Ok(CoCoValue::SymbolArray(vals))
         }
-        CoCoPropertyKind::ObjectArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::ObjectArray).ok_or_else(|| CoCoError::JsonParseError(format!("Expected object reference array, got: {}", raw))),
-    }
-}
-
-fn with_property_context(err: CoCoError, prop: &str) -> CoCoError {
-    match err {
-        CoCoError::JsonParseError(msg) => CoCoError::JsonParseError(format!("Invalid value for property '{}': {}", prop, msg)),
-        CoCoError::InvalidValue(msg) => CoCoError::InvalidValue(format!("Invalid value for property '{}': {}", prop, msg)),
+        CoCoPropertyKind::ObjectArray { .. } => raw.as_array().and_then(|arr| arr.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>()).map(CoCoValue::ObjectArray).ok_or_else(|| CoCoError::JsonParse(format!("Expected object reference array, got: {}", raw))),
     }
 }
 
@@ -410,10 +403,10 @@ mod tests {
         let classes = sample_classes();
 
         let err = object_from_json(&json!({}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg == "Missing 'classes' field"));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg == "Missing 'classes' field"));
 
         let err = object_from_json(&json!({"classes": 42}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg == "Expected array for 'classes', got: 42"));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg == "Expected array for 'classes', got: 42"));
     }
 
     #[test]
@@ -421,7 +414,7 @@ mod tests {
         let classes = sample_classes();
 
         let err = object_from_json(&json!({"classes": ["Device"], "properties": {"count": "bad"}}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("'count'") && msg.contains("Expected int")));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg.contains("'count'") && msg.contains("Expected int")));
 
         let err = object_from_json(&json!({"classes": ["Device"], "properties": {"count": 99}}), &classes).unwrap_err();
         assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("'count'") && msg.contains("maximum 10")));
@@ -432,16 +425,16 @@ mod tests {
         let classes = sample_classes();
 
         let err = object_from_json(&json!({"classes": ["Device"], "values": {"active": 123}}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg == "Expected object for dynamic property 'active', got: 123"));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg == "Expected object for dynamic property 'active', got: 123"));
 
         let err = object_from_json(&json!({"classes": ["Device"], "values": {"active": {"value": true, "timestamp": 123}}}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("'timestamp'") && msg.contains("'active'")));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg.contains("'timestamp'") && msg.contains("'active'")));
 
         let err = object_from_json(&json!({"classes": ["Device"], "values": {"active": {"value": true, "timestamp": "not-a-date"}}}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("Invalid 'timestamp'") && msg.contains("'active'")));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg.contains("Invalid 'timestamp'") && msg.contains("'active'")));
 
         let err = object_from_json(&json!({"classes": ["Device"], "values": {"active": {"value": "nope", "timestamp": "2026-01-01T00:00:00Z"}}}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("'active'") && msg.contains("Expected bool")));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg.contains("'active'") && msg.contains("Expected bool")));
     }
 
     #[test]
@@ -451,6 +444,6 @@ mod tests {
             kind: CoCoPropertyKind::ObjectArray { default: None, classes: vec!["Device".to_string()] },
         };
         let err = value_from_json(&json!([1]), &prop).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg == "Expected object reference array, got: [1]"));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg == "Expected object reference array, got: [1]"));
     }
 }
