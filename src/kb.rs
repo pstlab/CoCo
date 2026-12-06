@@ -12,8 +12,8 @@ struct State {
     classes: HashMap<String, CoCoClass>,
     objects: HashMap<String, CoCoObject>,
 
-    instances: HashMap<(String, String), Fact>,      // class name -> object id -> fact
-    values: HashMap<(String, String, String), Fact>, // class name -> object id -> property name -> fact
+    instances: HashMap<String, HashMap<String, Fact>>, // class name -> object id -> fact
+    values: HashMap<(String, String, String), Fact>,   // class name -> object id -> property name -> fact
 
     tx: mpsc::UnboundedSender<KnowledgeBaseEvent>,
 }
@@ -31,7 +31,7 @@ impl State {
         }
     }
 
-    fn add_class(&mut self, env: &mut Environment, class: CoCoClass) -> Result<(), KnowledgeBaseError> {
+    fn create_class(&mut self, env: &mut Environment, class: CoCoClass) -> Result<(), KnowledgeBaseError> {
         match self.classes.entry(class.name.clone()) {
             Entry::Occupied(_) => Err(KnowledgeBaseError::AddClassError(format!("Class {} already exists", class.name))),
             Entry::Vacant(e) => {
@@ -52,7 +52,7 @@ impl State {
         }
     }
 
-    fn add_object(&mut self, env: &mut Environment, mut object: CoCoObject) -> Result<(), KnowledgeBaseError> {
+    fn create_object(&mut self, env: &mut Environment, mut object: CoCoObject) -> Result<(), KnowledgeBaseError> {
         let id = object.id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| KnowledgeBaseError::AddObjectError("Object must have a non-empty id".to_owned()))?.to_owned();
 
         if self.objects.contains_key(&id) {
@@ -68,10 +68,6 @@ impl State {
         }
         self.objects.insert(id, object);
         Ok(())
-    }
-
-    fn get_object(&self, id: &str) -> Result<&CoCoObject, KnowledgeBaseError> {
-        self.objects.get(id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", id)))
     }
 
     fn add_class_to_object(&mut self, env: &mut Environment, object_id: &str, class_name: &str) -> Result<(), KnowledgeBaseError> {
@@ -154,6 +150,19 @@ impl State {
             }
         }
         Ok(out)
+    }
+
+    fn get_objects(&self, class_names: &[String]) -> Result<Vec<CoCoObject>, KnowledgeBaseError> {
+        let mut ids = HashSet::new();
+        for class_name in class_names {
+            if !self.classes.contains_key(class_name) {
+                return Err(KnowledgeBaseError::ClassNotFound(format!("Class {} not found", class_name)));
+            }
+            if let Some(class_instances) = self.instances.get(class_name) {
+                ids.extend(class_instances.keys().map(String::as_str));
+            }
+        }
+        Ok(ids.into_iter().filter_map(|id| self.objects.get(id).cloned()).collect())
     }
 }
 
@@ -247,14 +256,44 @@ impl KnowledgeBase {
 
             while let Some(cmd) = rx.blocking_recv() {
                 match cmd {
+                    KBCommand::CreateClass(class, reply) => {
+                        let res = state.borrow_mut().create_class(&mut env, class);
+                        if res.is_ok() {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(res);
+                    }
                     KBCommand::GetClasses(reply) => {
                         let _ = reply.send(state.borrow().classes.values().cloned().collect());
                     }
                     KBCommand::GetClass(name, reply) => {
                         let _ = reply.send(state.borrow().classes.get(&name).ok_or_else(|| KnowledgeBaseError::ClassNotFound(format!("Class {} not found", name))).cloned());
                     }
-                    KBCommand::CreateClass(class, reply) => {
-                        let res = state.borrow_mut().add_class(&mut env, class);
+                    KBCommand::CreateObject(object, reply) => {
+                        let res = state.borrow_mut().create_object(&mut env, object);
+                        if res.is_ok() {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(res);
+                    }
+                    KBCommand::GetAllObjects(reply) => {
+                        let _ = reply.send(state.borrow().objects.values().cloned().collect());
+                    }
+                    KBCommand::GetObject(id, reply) => {
+                        let _ = reply.send(state.borrow().objects.get(&id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", id))).cloned());
+                    }
+                    KBCommand::GetObjects(class_names, reply) => {
+                        let _ = reply.send(state.borrow().get_objects(&class_names));
+                    }
+                    KBCommand::AddClassToObject(object_id, class_name, reply) => {
+                        let res = state.borrow_mut().add_class_to_object(&mut env, &object_id, &class_name);
+                        if res.is_ok() {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(res);
+                    }
+                    KBCommand::SetValues(object_id, properties, timestamp, reply) => {
+                        let res = state.borrow_mut().set_values(&mut env, &object_id, &properties, timestamp);
                         if res.is_ok() {
                             let _ = env.run(-1);
                         }
@@ -268,14 +307,13 @@ impl KnowledgeBase {
     }
 }
 
-fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, String), Fact>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: Timestamp) -> Result<(), KnowledgeBaseError> {
-    let instance_key = (class.name.clone(), object_id.to_owned());
-    if instances.contains_key(&instance_key) {
+fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<String, HashMap<String, Fact>>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: Timestamp) -> Result<(), KnowledgeBaseError> {
+    if instances.get(&class.name).is_some_and(|m| m.contains_key(object_id)) {
         return Ok(());
     }
 
     let fact = env.fact_builder(&class.name).and_then(|fb| fb.put_symbol("id", object_id)).and_then(|fb| fb.assert()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
-    instances.insert(instance_key, fact);
+    instances.entry(class.name.clone()).or_insert_with(HashMap::new).insert(object_id.to_owned(), fact);
 
     if let Some(sp) = &class.static_properties {
         for (prop_name, prop) in sp {
@@ -697,9 +735,15 @@ pub enum KnowledgeBaseError {
 
 #[derive(Debug)]
 enum KBCommand {
+    CreateClass(CoCoClass, oneshot::Sender<Result<(), KnowledgeBaseError>>),
     GetClasses(oneshot::Sender<Vec<CoCoClass>>),
     GetClass(String, oneshot::Sender<Result<CoCoClass, KnowledgeBaseError>>),
-    CreateClass(CoCoClass, oneshot::Sender<Result<(), KnowledgeBaseError>>),
+    CreateObject(CoCoObject, oneshot::Sender<Result<(), KnowledgeBaseError>>),
+    GetAllObjects(oneshot::Sender<Vec<CoCoObject>>),
+    GetObject(String, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),
+    GetObjects(Vec<String>, oneshot::Sender<Result<Vec<CoCoObject>, KnowledgeBaseError>>),
+    AddClassToObject(String, String, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                 // (object_id, class_name)
+    SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>), // (object_id, properties, timestamp)
 }
 
 #[derive(Debug)]
