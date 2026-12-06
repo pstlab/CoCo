@@ -28,6 +28,18 @@ pub struct CoCoObject {
     pub values: Option<HashMap<String, TimedValue>>,
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct CoCoRule {
+    pub name: String,
+    pub content: String,
+}
+
+impl fmt::Display for CoCoRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.content)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct CoCoProperty {
     #[serde(skip_serializing_if = "Option::is_none")]
