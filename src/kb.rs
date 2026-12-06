@@ -1,8 +1,9 @@
 use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoValue, TimedValue, resolve_hierarchy};
-use chrono::{DateTime, Utc};
-use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type};
+use clips::{ClipsError, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder};
+use jiff::Timestamp;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt::Write;
+use tokio::sync::{mpsc, oneshot};
 
 pub struct KnowledgeBase {
     classes: HashMap<String, CoCoClass>,
@@ -62,7 +63,7 @@ impl KnowledgeBase {
             return Err(KnowledgeBaseError::AddObjectError("Object must belong to at least one class".to_owned()));
         }
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))? {
             assert_class_facts(&mut self.env, &mut self.instances, &mut self.values, class, &id, &mut object, now)?;
         }
@@ -83,7 +84,7 @@ impl KnowledgeBase {
             return Err(KnowledgeBaseError::ClassNotFound(format!("Class {} not found", class_name)));
         }
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         for class in resolve_hierarchy(&HashSet::from([class_name.to_string()]), &self.classes).map_err(|e| KnowledgeBaseError::AddClassError(e.to_string()))? {
             assert_class_facts(&mut self.env, &mut self.instances, &mut self.values, class, object_id, object, now)?;
         }
@@ -93,7 +94,7 @@ impl KnowledgeBase {
 
     pub fn set_values(&mut self, object_id: &str, properties: &HashMap<String, CoCoValue>) -> Result<(), KnowledgeBaseError> {
         let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", object_id)))?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))? {
             if let Some(static_props) = &class.static_properties {
                 for (prop_name, prop) in static_props {
@@ -126,7 +127,11 @@ impl KnowledgeBase {
     }
 }
 
-fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, String), Fact>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: DateTime<Utc>) -> Result<(), KnowledgeBaseError> {
+pub struct AsyncKnowledgeBase {
+    command_tx: mpsc::UnboundedSender<KBCommand>,
+}
+
+fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, String), Fact>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: Timestamp) -> Result<(), KnowledgeBaseError> {
     let instance_key = (class.name.clone(), object_id.to_owned());
     if instances.contains_key(&instance_key) {
         return Ok(());
@@ -155,7 +160,7 @@ fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<(String, St
                 Some(tv) => set_prop(fb, &prop.kind, &tv.value, Some(tv.timestamp))?,
                 None => {
                     object.values.get_or_insert_with(HashMap::new).insert(prop_name.clone(), TimedValue { value: prop.kind.default_value(), timestamp: now });
-                    fb.put_int("time", now.timestamp()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?
+                    fb.put_int("time", now.as_millisecond()).map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?
                 }
             };
             let fact = fb.assert().map_err(|e| KnowledgeBaseError::AddObjectError(e.to_string()))?;
@@ -345,7 +350,7 @@ fn fmt_float(v: f64) -> String {
     if s.contains('.') { s } else { format!("{}.0", s) }
 }
 
-fn set_prop<S: SlotSetter>(mut setter: S, prop_kind: &CoCoPropertyKind, value: &CoCoValue, time: Option<DateTime<Utc>>) -> Result<S, KnowledgeBaseError> {
+fn set_prop<S: SlotSetter>(mut setter: S, prop_kind: &CoCoPropertyKind, value: &CoCoValue, time: Option<Timestamp>) -> Result<S, KnowledgeBaseError> {
     let err = |msg: &'static str| move |e: ClipsError| KnowledgeBaseError::SetPropertyError(format!("{msg}: {e}"));
 
     setter = match (prop_kind, value) {
@@ -391,7 +396,7 @@ fn set_prop<S: SlotSetter>(mut setter: S, prop_kind: &CoCoPropertyKind, value: &
     };
 
     if let Some(t) = time {
-        setter = setter.put_int("time", t.timestamp()).map_err(err("Failed to set time value"))?;
+        setter = setter.put_int("time", t.as_millisecond()).map_err(err("Failed to set time value"))?;
     }
 
     Ok(setter)
@@ -462,4 +467,10 @@ pub enum KnowledgeBaseError {
     ObjectNotFound(String),
     // Error setting a property value in the knowledge base
     SetPropertyError(String),
+}
+
+enum KBCommand {
+    GetClasses(oneshot::Sender<Result<Vec<CoCoClass>, KnowledgeBaseError>>),
+    GetClass(String, oneshot::Sender<Result<CoCoClass, KnowledgeBaseError>>),
+    CreateClass(CoCoClass, oneshot::Sender<Result<(), KnowledgeBaseError>>),
 }

@@ -1,5 +1,5 @@
 use crate::CoCoError;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::{
@@ -151,7 +151,7 @@ pub enum CoCoValue {
 #[derive(Clone, Serialize, Debug, PartialEq)]
 pub struct TimedValue {
     pub value: CoCoValue,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 fn serialize_id<S>(id: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
@@ -209,7 +209,7 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
                     return Err(CoCoError::JsonParseError(format!("Missing 'value' or 'timestamp' for dynamic property '{}'", k)));
                 };
                 let timestamp_str = timestamp.as_str().ok_or_else(|| CoCoError::JsonParseError(format!("Expected RFC3339 string for 'timestamp' of dynamic property '{}', got: {}", k, timestamp)))?;
-                let timestamp_parsed = DateTime::parse_from_rfc3339(timestamp_str).map_err(|e| CoCoError::JsonParseError(format!("Invalid RFC3339 'timestamp' for dynamic property '{}': {}", k, e)))?.with_timezone(&Utc);
+                let timestamp_parsed: Timestamp = timestamp_str.parse().map_err(|e| CoCoError::JsonParseError(format!("Invalid 'timestamp' for dynamic property '{}': {}", k, e)))?;
                 map.insert(
                     k.clone(),
                     TimedValue {
@@ -426,7 +426,7 @@ mod tests {
         assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("'timestamp'") && msg.contains("'active'")));
 
         let err = object_from_json(&json!({"classes": ["Device"], "values": {"active": {"value": true, "timestamp": "not-a-date"}}}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("Invalid RFC3339 'timestamp'") && msg.contains("'active'")));
+        assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("Invalid 'timestamp'") && msg.contains("'active'")));
 
         let err = object_from_json(&json!({"classes": ["Device"], "values": {"active": {"value": "nope", "timestamp": "2026-01-01T00:00:00Z"}}}), &classes).unwrap_err();
         assert!(matches!(err, CoCoError::JsonParseError(msg) if msg.contains("'active'") && msg.contains("Expected bool")));
