@@ -341,7 +341,7 @@ impl KnowledgeBase {
     }
 
     pub async fn get_classes(&self) -> Result<Vec<CoCoClass>, KnowledgeBaseError> {
-        self.ask(|reply| KnowledgeBaseCommand::GetClasses(reply)).await
+        self.ask(KnowledgeBaseCommand::GetClasses).await
     }
 
     pub async fn get_class(&self, name: String) -> Result<CoCoClass, KnowledgeBaseError> {
@@ -353,7 +353,7 @@ impl KnowledgeBase {
     }
 
     pub async fn get_rules(&self) -> Result<Vec<CoCoRule>, KnowledgeBaseError> {
-        self.ask(|reply| KnowledgeBaseCommand::GetRules(reply)).await
+        self.ask(KnowledgeBaseCommand::GetRules).await
     }
 
     pub async fn get_rule(&self, name: String) -> Result<CoCoRule, KnowledgeBaseError> {
@@ -365,7 +365,7 @@ impl KnowledgeBase {
     }
 
     pub async fn get_objects(&self) -> Result<Vec<CoCoObject>, KnowledgeBaseError> {
-        self.ask(|reply| KnowledgeBaseCommand::GetObjects(reply)).await
+        self.ask(KnowledgeBaseCommand::GetObjects).await
     }
 
     pub async fn get_object(&self, id: String) -> Result<CoCoObject, KnowledgeBaseError> {
@@ -391,7 +391,7 @@ fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<String, Has
     }
 
     let fact = env.fact_builder(&class.name).and_then(|fb| fb.put_symbol("id", object_id)).and_then(|fb| fb.assert()).map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))?;
-    instances.entry(class.name.clone()).or_insert_with(HashMap::new).insert(object_id.to_owned(), fact);
+    instances.entry(class.name.clone()).or_default().insert(object_id.to_owned(), fact);
 
     if let Some(sp) = &class.static_properties {
         for (prop_name, prop) in sp {
