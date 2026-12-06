@@ -1,5 +1,5 @@
 use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoRule, CoCoValue, TimedValue, resolve_hierarchy};
-use clips::{ClipsError, ClipsValue, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type, UdfEnv};
+use clips::{ClipsError, ClipsValue, Env, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type};
 use jiff::Timestamp;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -35,17 +35,17 @@ impl State {
 
     fn create_class(&mut self, env: &mut Environment, class: CoCoClass) -> Result<(), KnowledgeBaseError> {
         match self.classes.entry(class.name.clone()) {
-            Entry::Occupied(_) => Err(KnowledgeBaseError::CreateClassError(format!("Class {} already exists", class.name))),
+            Entry::Occupied(_) => Err(KnowledgeBaseError::ClassAlreadyExists(class.name)),
             Entry::Vacant(e) => {
-                env.build(class_deftemplate(&class)).map_err(|e| KnowledgeBaseError::CreateClassError(e.to_string()))?;
+                env.build(class_deftemplate(&class))?;
                 if let Some(static_props) = &class.static_properties {
                     for (name, prop) in static_props {
-                        env.build(prop_deftemplate(&class, name, prop, true)).map_err(|e| KnowledgeBaseError::CreateClassError(e.to_string()))?;
+                        env.build(prop_deftemplate(&class, name, prop, true))?;
                     }
                 }
                 if let Some(dynamic_props) = &class.dynamic_properties {
                     for (name, prop) in dynamic_props {
-                        env.build(prop_deftemplate(&class, name, prop, false)).map_err(|e| KnowledgeBaseError::CreateClassError(e.to_string()))?;
+                        env.build(prop_deftemplate(&class, name, prop, false))?;
                     }
                 }
                 e.insert(class);
@@ -56,25 +56,25 @@ impl State {
 
     fn create_rule(&mut self, env: &mut Environment, name: String, rule: CoCoRule) -> Result<(), KnowledgeBaseError> {
         if self.rules.contains_key(&name) {
-            return Err(KnowledgeBaseError::CreateRuleError(format!("Rule {} already exists", name)));
+            return Err(KnowledgeBaseError::RuleAlreadyExists(name));
         }
-        env.build(&rule.content).map_err(|e| KnowledgeBaseError::CreateRuleError(e.to_string()))?;
+        env.build(&rule.content)?;
         self.rules.insert(name, rule);
         Ok(())
     }
 
     fn create_object(&mut self, env: &mut Environment, mut object: CoCoObject) -> Result<(), KnowledgeBaseError> {
-        let id = object.id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| KnowledgeBaseError::CreateObjectError("Object must have a non-empty id".to_owned()))?.to_owned();
+        let id = object.id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| KnowledgeBaseError::InvalidInput("Object must have a non-empty id".to_owned()))?.to_owned();
 
         if self.objects.contains_key(&id) {
-            return Err(KnowledgeBaseError::CreateObjectError(format!("Object with id {} already exists", id)));
+            return Err(KnowledgeBaseError::ObjectAlreadyExists(id));
         }
         if object.classes.is_empty() {
-            return Err(KnowledgeBaseError::CreateObjectError("Object must belong to at least one class".to_owned()));
+            return Err(KnowledgeBaseError::InvalidInput("Object must belong to at least one class".to_owned()));
         }
 
         let now = Timestamp::now();
-        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))? {
+        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))? {
             assert_class_facts(env, &mut self.instance_facts, &mut self.property_facts, class, &id, &mut object, now)?;
         }
         self.objects.insert(id, object);
@@ -82,16 +82,16 @@ impl State {
     }
 
     fn add_class_to_object(&mut self, env: &mut Environment, object_id: &str, class_name: &str) -> Result<(), KnowledgeBaseError> {
-        let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", object_id)))?;
+        let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(object_id.to_owned()))?;
         if object.classes.contains(class_name) {
-            return Err(KnowledgeBaseError::CreateClassError(format!("Object with id {} already belongs to class {}", object_id, class_name)));
+            return Err(KnowledgeBaseError::InvalidInput(format!("Object '{object_id}' already belongs to class '{class_name}'")));
         }
         if !self.classes.contains_key(class_name) {
-            return Err(KnowledgeBaseError::ClassNotFound(format!("Class {} not found", class_name)));
+            return Err(KnowledgeBaseError::ClassNotFound(class_name.to_owned()));
         }
 
         let now = Timestamp::now();
-        for class in resolve_hierarchy(&HashSet::from([class_name.to_string()]), &self.classes).map_err(|e| KnowledgeBaseError::CreateClassError(e.to_string()))? {
+        for class in resolve_hierarchy(&HashSet::from([class_name.to_string()]), &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))? {
             assert_class_facts(env, &mut self.instance_facts, &mut self.property_facts, class, object_id, object, now)?;
         }
         object.classes.insert(class_name.to_string());
@@ -99,22 +99,22 @@ impl State {
         Ok(())
     }
 
-    fn set_values<E: FactEnv>(&mut self, env: &mut E, object_id: &str, properties: &HashMap<String, CoCoValue>, timestamp: Option<Timestamp>) -> Result<(), KnowledgeBaseError> {
-        let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", object_id)))?;
+    fn set_values<E: Env>(&mut self, env: &mut E, object_id: &str, properties: &HashMap<String, CoCoValue>, timestamp: Option<Timestamp>) -> Result<(), KnowledgeBaseError> {
+        let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(object_id.to_owned()))?;
 
         let now = timestamp.unwrap_or_else(Timestamp::now);
         let mut props = HashMap::new();
         let mut vals = HashMap::new();
 
-        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))? {
+        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))? {
             if let Some(static_props) = &class.static_properties {
                 for (prop_name, prop) in static_props {
                     if let Some(value) = properties.get(prop_name) {
                         let key = (class.name.clone(), object_id.to_owned(), prop_name.clone());
-                        let fact = self.property_facts.get(&key).ok_or_else(|| KnowledgeBaseError::SetPropertyError(format!("Fact for property {} of object {} not found", prop_name, object_id)))?;
-                        let mut modifier = env.fact_modifier(fact).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        let fact = self.property_facts.get(&key).ok_or_else(|| KnowledgeBaseError::InvalidInput(format!("Fact for property '{prop_name}' of object '{object_id}' not found")))?;
+                        let mut modifier = env.fact_modifier(fact)?;
                         modifier = set_prop(modifier, &prop.kind, value, None)?;
-                        let fact = modifier.modify().map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        let fact = modifier.modify()?;
                         object.properties.get_or_insert_with(HashMap::new).insert(prop_name.clone(), value.clone());
                         props.insert(prop_name.clone(), value.clone());
                         self.property_facts.insert(key, fact);
@@ -125,10 +125,10 @@ impl State {
                 for (prop_name, prop) in dynamic_props {
                     if let Some(value) = properties.get(prop_name) {
                         let key = (class.name.clone(), object_id.to_owned(), prop_name.clone());
-                        let fact = self.property_facts.get(&key).ok_or_else(|| KnowledgeBaseError::SetPropertyError(format!("Fact for property {} of object {} not found", prop_name, object_id)))?;
-                        let mut modifier = env.fact_modifier(fact).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        let fact = self.property_facts.get(&key).ok_or_else(|| KnowledgeBaseError::InvalidInput(format!("Fact for property '{prop_name}' of object '{object_id}' not found")))?;
+                        let mut modifier = env.fact_modifier(fact)?;
                         modifier = set_prop(modifier, &prop.kind, value, Some(now))?;
-                        let fact = modifier.modify().map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))?;
+                        let fact = modifier.modify()?;
                         object.values.get_or_insert_with(HashMap::new).insert(prop_name.clone(), TimedValue { value: value.clone(), timestamp: now });
                         vals.insert(prop_name.clone(), value.clone());
                         self.property_facts.insert(key, fact);
@@ -148,10 +148,10 @@ impl State {
     }
 
     fn resolve_clips_values(&self, object_id: &str, raw: &HashMap<String, ClipsValue>) -> Result<HashMap<String, CoCoValue>, KnowledgeBaseError> {
-        let object = self.objects.get(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(format!("Object with id {} not found", object_id)))?;
+        let object = self.objects.get(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(object_id.to_owned()))?;
 
         let mut out = HashMap::with_capacity(raw.len());
-        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::SetPropertyError(e.to_string()))? {
+        for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))? {
             for props in [&class.static_properties, &class.dynamic_properties].into_iter().flatten() {
                 for (prop_name, prop) in props {
                     if let Some(clips_val) = raw.get(prop_name) {
@@ -167,7 +167,7 @@ impl State {
         let mut ids = HashSet::new();
         for class_name in class_names {
             if !self.classes.contains_key(class_name) {
-                return Err(KnowledgeBaseError::ClassNotFound(format!("Class {} not found", class_name)));
+                return Err(KnowledgeBaseError::ClassNotFound(class_name.clone()));
             }
             if let Some(class_instances) = self.instance_facts.get(class_name) {
                 ids.extend(class_instances.keys().map(String::as_str));
@@ -385,39 +385,39 @@ impl KnowledgeBase {
     }
 }
 
-fn assert_class_facts(env: &mut Environment, instances: &mut HashMap<String, HashMap<String, Fact>>, values: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: Timestamp) -> Result<(), KnowledgeBaseError> {
-    if instances.get(&class.name).is_some_and(|m| m.contains_key(object_id)) {
+fn assert_class_facts(env: &mut impl Env, instance_facts: &mut HashMap<String, HashMap<String, Fact>>, property_facts: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: Timestamp) -> Result<(), KnowledgeBaseError> {
+    if instance_facts.get(&class.name).is_some_and(|m| m.contains_key(object_id)) {
         return Ok(());
     }
 
-    let fact = env.fact_builder(&class.name).and_then(|fb| fb.put_symbol("id", object_id)).and_then(|fb| fb.assert()).map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))?;
-    instances.entry(class.name.clone()).or_default().insert(object_id.to_owned(), fact);
+    let fact = env.fact_builder(&class.name)?.put_symbol("id", object_id)?.assert()?;
+    instance_facts.entry(class.name.clone()).or_default().insert(object_id.to_owned(), fact);
 
     if let Some(sp) = &class.static_properties {
         for (prop_name, prop) in sp {
-            let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", object_id)).map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))?;
+            let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name))?.put_symbol("id", object_id)?;
             if let Some(v) = object.properties.as_ref().and_then(|m| m.get(prop_name)) {
                 fb = set_prop(fb, &prop.kind, v, None)?;
             } else {
                 object.properties.get_or_insert_with(HashMap::new).insert(prop_name.clone(), prop.kind.default_value());
             }
-            let fact = fb.assert().map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))?;
-            values.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);
+            let fact = fb.assert()?;
+            property_facts.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);
         }
     }
 
     if let Some(dp) = &class.dynamic_properties {
         for (prop_name, prop) in dp {
-            let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name)).and_then(|fb| fb.put_symbol("id", object_id)).map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))?;
+            let mut fb = env.fact_builder(format!("{}_{prop_name}", class.name))?.put_symbol("id", object_id)?;
             fb = match object.values.as_ref().and_then(|m| m.get(prop_name)) {
                 Some(tv) => set_prop(fb, &prop.kind, &tv.value, Some(tv.timestamp))?,
                 None => {
                     object.values.get_or_insert_with(HashMap::new).insert(prop_name.clone(), TimedValue { value: prop.kind.default_value(), timestamp: now });
-                    fb.put_int("time", now.as_millisecond()).map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))?
+                    fb.put_int("time", now.as_millisecond())?
                 }
             };
-            let fact = fb.assert().map_err(|e| KnowledgeBaseError::CreateObjectError(e.to_string()))?;
-            values.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);
+            let fact = fb.assert()?;
+            property_facts.insert((class.name.clone(), object_id.to_owned(), prop_name.clone()), fact);
         }
     }
 
@@ -604,52 +604,50 @@ fn fmt_float(v: f64) -> String {
 }
 
 fn set_prop<S: SlotSetter>(mut setter: S, prop_kind: &CoCoPropertyKind, value: &CoCoValue, time: Option<Timestamp>) -> Result<S, KnowledgeBaseError> {
-    let err = |msg: &'static str| move |e: ClipsError| KnowledgeBaseError::SetPropertyError(format!("{msg}: {e}"));
-
     setter = match (prop_kind, value) {
-        (CoCoPropertyKind::Bool { .. }, CoCoValue::Bool(b)) => setter.put_symbol("value", if *b { "TRUE" } else { "FALSE" }).map_err(err("Failed to set bool value"))?,
-        (CoCoPropertyKind::Int { .. }, CoCoValue::Int(i)) => setter.put_int("value", *i).map_err(err("Failed to set int value"))?,
-        (CoCoPropertyKind::Float { .. }, CoCoValue::Float(f)) => setter.put_float("value", *f).map_err(err("Failed to set float value"))?,
-        (CoCoPropertyKind::String { .. }, CoCoValue::String(s)) => setter.put_string("value", s).map_err(err("Failed to set string value"))?,
-        (CoCoPropertyKind::Symbol { .. }, CoCoValue::Symbol(s)) => setter.put_symbol("value", s).map_err(err("Failed to set symbol value"))?,
-        (CoCoPropertyKind::Object { .. }, CoCoValue::Object(o)) => setter.put_symbol("value", o).map_err(err("Failed to set object value"))?,
-        (CoCoPropertyKind::Bool { .. } | CoCoPropertyKind::Int { .. } | CoCoPropertyKind::Float { .. } | CoCoPropertyKind::String { .. } | CoCoPropertyKind::Symbol { .. } | CoCoPropertyKind::Object { .. }, CoCoValue::Null) => setter.put_symbol("value", "nil").map_err(err("Failed to set null value"))?,
+        (CoCoPropertyKind::Bool { .. }, CoCoValue::Bool(b)) => setter.put_symbol("value", if *b { "TRUE" } else { "FALSE" })?,
+        (CoCoPropertyKind::Int { .. }, CoCoValue::Int(i)) => setter.put_int("value", *i)?,
+        (CoCoPropertyKind::Float { .. }, CoCoValue::Float(f)) => setter.put_float("value", *f)?,
+        (CoCoPropertyKind::String { .. }, CoCoValue::String(s)) => setter.put_string("value", s)?,
+        (CoCoPropertyKind::Symbol { .. }, CoCoValue::Symbol(s)) => setter.put_symbol("value", s)?,
+        (CoCoPropertyKind::Object { .. }, CoCoValue::Object(o)) => setter.put_symbol("value", o)?,
+        (CoCoPropertyKind::Bool { .. } | CoCoPropertyKind::Int { .. } | CoCoPropertyKind::Float { .. } | CoCoPropertyKind::String { .. } | CoCoPropertyKind::Symbol { .. } | CoCoPropertyKind::Object { .. }, CoCoValue::Null) => setter.put_symbol("value", "nil")?,
 
         (CoCoPropertyKind::BoolArray { .. }, CoCoValue::BoolArray(arr)) => {
-            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
-            let mf = arr.iter().try_fold(bld, |b, &v| b.put_symbol(if v { "TRUE" } else { "FALSE" })).map_err(err("Failed to build bool array"))?.create();
-            setter.put_multifield("value", &mf).map_err(err("Failed to set bool array value"))?
+            let bld = setter.multifield_builder(arr.len())?;
+            let mf = arr.iter().try_fold(bld, |b, &v| b.put_symbol(if v { "TRUE" } else { "FALSE" }))?.create();
+            setter.put_multifield("value", &mf)?
         }
         (CoCoPropertyKind::IntArray { .. }, CoCoValue::IntArray(arr)) => {
-            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
+            let bld = setter.multifield_builder(arr.len())?;
             let mf = arr.iter().fold(bld, |b, &v| b.put_int(v)).create();
-            setter.put_multifield("value", &mf).map_err(err("Failed to set int array value"))?
+            setter.put_multifield("value", &mf)?
         }
         (CoCoPropertyKind::FloatArray { .. }, CoCoValue::FloatArray(arr)) => {
-            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
+            let bld = setter.multifield_builder(arr.len())?;
             let mf = arr.iter().fold(bld, |b, &v| b.put_float(v)).create();
-            setter.put_multifield("value", &mf).map_err(err("Failed to set float array value"))?
+            setter.put_multifield("value", &mf)?
         }
         (CoCoPropertyKind::StringArray { .. }, CoCoValue::StringArray(arr)) => {
-            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
-            let mf = arr.iter().try_fold(bld, |b, s| b.put_string(s)).map_err(err("Failed to build string array"))?.create();
-            setter.put_multifield("value", &mf).map_err(err("Failed to set string array value"))?
+            let bld = setter.multifield_builder(arr.len())?;
+            let mf = arr.iter().try_fold(bld, |b, s| b.put_string(s))?.create();
+            setter.put_multifield("value", &mf)?
         }
         (CoCoPropertyKind::SymbolArray { .. }, CoCoValue::SymbolArray(arr)) | (CoCoPropertyKind::ObjectArray { .. }, CoCoValue::ObjectArray(arr)) => {
-            let bld = setter.multifield_builder(arr.len()).map_err(err("Failed to create multifield builder"))?;
-            let mf = arr.iter().try_fold(bld, |b, s| b.put_symbol(s)).map_err(err("Failed to build symbol/object array"))?.create();
-            setter.put_multifield("value", &mf).map_err(err("Failed to set symbol/object array value"))?
+            let bld = setter.multifield_builder(arr.len())?;
+            let mf = arr.iter().try_fold(bld, |b, s| b.put_symbol(s))?.create();
+            setter.put_multifield("value", &mf)?
         }
         (CoCoPropertyKind::BoolArray { .. } | CoCoPropertyKind::IntArray { .. } | CoCoPropertyKind::FloatArray { .. } | CoCoPropertyKind::StringArray { .. } | CoCoPropertyKind::SymbolArray { .. } | CoCoPropertyKind::ObjectArray { .. }, CoCoValue::Null) => {
-            let mf = setter.multifield_builder(0).map_err(err("Failed to create empty multifield builder"))?.create();
-            setter.put_multifield("value", &mf).map_err(err("Failed to set empty array value"))?
+            let mf = setter.multifield_builder(0)?.create();
+            setter.put_multifield("value", &mf)?
         }
 
-        _ => return Err(KnowledgeBaseError::SetPropertyError("Type mismatch between property and value".to_owned())),
+        _ => return Err(KnowledgeBaseError::InvalidInput("Type mismatch between property and value".to_owned())),
     };
 
     if let Some(t) = time {
-        setter = setter.put_int("time", t.as_millisecond()).map_err(err("Failed to set time value"))?;
+        setter = setter.put_int("time", t.as_millisecond())?;
     }
 
     Ok(setter)
@@ -706,24 +704,8 @@ impl SlotSetter for FactModifier<'_> {
     }
 }
 
-trait FactEnv {
-    fn fact_modifier(&mut self, fact: &Fact) -> Result<FactModifier<'_>, ClipsError>;
-}
-
-impl FactEnv for Environment {
-    fn fact_modifier(&mut self, fact: &Fact) -> Result<FactModifier<'_>, ClipsError> {
-        Environment::fact_modifier(self, fact)
-    }
-}
-
-impl FactEnv for UdfEnv<'_> {
-    fn fact_modifier(&mut self, fact: &Fact) -> Result<FactModifier<'_>, ClipsError> {
-        UdfEnv::fact_modifier(self, fact)
-    }
-}
-
 fn clips_to_coco(kind: &CoCoPropertyKind, val: &ClipsValue) -> Result<CoCoValue, KnowledgeBaseError> {
-    let mismatch = || KnowledgeBaseError::SetPropertyError(format!("Type mismatch: expected {:?}, got {:?}", kind, val));
+    let mismatch = || KnowledgeBaseError::InvalidInput(format!("Type mismatch: expected {:?}, got {:?}", kind, val));
 
     match (kind, val) {
         (CoCoPropertyKind::Bool { .. } | CoCoPropertyKind::Int { .. } | CoCoPropertyKind::Float { .. } | CoCoPropertyKind::String { .. } | CoCoPropertyKind::Symbol { .. } | CoCoPropertyKind::Object { .. }, ClipsValue::Symbol(s)) if s == "nil" => Ok(CoCoValue::Null),
@@ -797,22 +779,46 @@ fn clips_to_coco(kind: &CoCoPropertyKind, val: &ClipsValue) -> Result<CoCoValue,
 
 #[derive(Debug)]
 pub enum KnowledgeBaseError {
-    // Error creating a class in the knowledge base
-    CreateClassError(String),
-    // Class not found in the knowledge base
+    ClassAlreadyExists(String),
     ClassNotFound(String),
-    // Error creating a rule in the knowledge base
-    CreateRuleError(String),
-    // Rule not found in the knowledge base
+    RuleAlreadyExists(String),
     RuleNotFound(String),
-    // Error creating an object in the knowledge base
-    CreateObjectError(String),
-    // Object not found in the knowledge base
+    ObjectAlreadyExists(String),
     ObjectNotFound(String),
-    // Error setting a property value in the knowledge base
-    SetPropertyError(String),
-    // Error communicating with the knowledge base channel
+    InvalidInput(String),
+    ClipsError(ClipsError),
     ChannelClosed,
+}
+
+impl From<ClipsError> for KnowledgeBaseError {
+    fn from(err: ClipsError) -> Self {
+        Self::ClipsError(err)
+    }
+}
+
+impl std::fmt::Display for KnowledgeBaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ClassAlreadyExists(c) => write!(f, "Class '{c}' already exists"),
+            Self::ClassNotFound(c) => write!(f, "Class '{c}' not found"),
+            Self::RuleAlreadyExists(r) => write!(f, "Rule '{r}' already exists"),
+            Self::RuleNotFound(r) => write!(f, "Rule '{r}' not found"),
+            Self::ObjectAlreadyExists(o) => write!(f, "Object '{o}' already exists"),
+            Self::ObjectNotFound(o) => write!(f, "Object '{o}' not found"),
+            Self::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
+            Self::ClipsError(e) => write!(f, "CLIPS error: {e}"),
+            Self::ChannelClosed => write!(f, "Knowledge base actor channel closed"),
+        }
+    }
+}
+
+impl std::error::Error for KnowledgeBaseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ClipsError(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
