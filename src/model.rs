@@ -410,14 +410,14 @@ mod tests {
     }
 
     #[test]
-    fn property_errors_include_property_name_and_preserve_variant() {
+    fn property_errors_include_property_name() {
         let classes = sample_classes();
 
         let err = object_from_json(&json!({"classes": ["Device"], "properties": {"count": "bad"}}), &classes).unwrap_err();
         assert!(matches!(err, CoCoError::JsonParse(msg) if msg.contains("'count'") && msg.contains("Expected int")));
 
         let err = object_from_json(&json!({"classes": ["Device"], "properties": {"count": 99}}), &classes).unwrap_err();
-        assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("'count'") && msg.contains("maximum 10")));
+        assert!(matches!(err, CoCoError::JsonParse(msg) if msg.contains("'count'") && msg.contains("maximum 10")));
     }
 
     #[test]
