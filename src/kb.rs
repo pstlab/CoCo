@@ -83,6 +83,27 @@ impl State {
         Ok(object)
     }
 
+    fn get_object_classes(&self, object_id: &str) -> Result<HashSet<String>, KnowledgeBaseError> {
+        let object = self.objects.get(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(object_id.to_owned()))?;
+        let hierarchy = resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))?;
+        Ok(hierarchy.into_iter().map(|c| c.name.clone()).collect())
+    }
+
+    fn resolve_classes(&self, classes: &HashSet<String>) -> Result<HashSet<String>, KnowledgeBaseError> {
+        let hierarchy = resolve_hierarchy(classes, &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))?;
+        Ok(hierarchy.into_iter().map(|c| c.name.clone()).collect())
+    }
+
+    fn get_class_ancestors(&self) -> HashMap<String, HashSet<String>> {
+        self.classes
+            .keys()
+            .map(|name| {
+                let ancestors = resolve_hierarchy(&HashSet::from([name.clone()]), &self.classes).map(|v| v.into_iter().map(|c| c.name.clone()).collect()).unwrap_or_else(|_| HashSet::from([name.clone()]));
+                (name.clone(), ancestors)
+            })
+            .collect()
+    }
+
     fn add_class_to_object(&mut self, env: &mut Environment, object_id: &str, class_name: &str) -> Result<(), KnowledgeBaseError> {
         let object = self.objects.get_mut(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(object_id.to_owned()))?;
         if object.classes.contains(class_name) {

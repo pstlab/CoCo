@@ -34,6 +34,17 @@ impl MongoDB {
 
         Ok(Self { db })
     }
+
+    pub async fn from_env() -> Result<Self, DatabaseError> {
+        let name = std::env::var("COCO_DB_NAME").unwrap_or_else(|_| "coco".to_owned());
+        let connection_string = std::env::var("COCO_DB_URI").unwrap_or_else(|_| {
+            let host = std::env::var("COCO_DB_HOST").unwrap_or_else(|_| "localhost".to_owned());
+            let port = std::env::var("COCO_DB_PORT").unwrap_or_else(|_| "27017".to_owned());
+            format!("mongodb://{host}:{port}/{name}")
+        });
+
+        Self::new(name, connection_string).await
+    }
 }
 
 impl Database for MongoDB {
