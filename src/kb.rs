@@ -85,8 +85,7 @@ impl State {
 
     fn get_object_classes(&self, object_id: &str) -> Result<HashSet<String>, KnowledgeBaseError> {
         let object = self.objects.get(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(object_id.to_owned()))?;
-        let hierarchy = resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))?;
-        Ok(hierarchy.into_iter().map(|c| c.name.clone()).collect())
+        self.resolve_classes(&object.classes)
     }
 
     fn resolve_classes(&self, classes: &HashSet<String>) -> Result<HashSet<String>, KnowledgeBaseError> {
@@ -367,6 +366,15 @@ impl KnowledgeBase {
                         }
                         let _ = reply.send(res);
                     }
+                    KnowledgeBaseCommand::GetObjectClasses(object_id, reply) => {
+                        let _ = reply.send(state.borrow().get_object_classes(&object_id));
+                    }
+                    KnowledgeBaseCommand::ResolveClasses(classes, reply) => {
+                        let _ = reply.send(state.borrow().resolve_classes(&classes));
+                    }
+                    KnowledgeBaseCommand::GetClassAncestors(reply) => {
+                        let _ = reply.send(state.borrow().get_class_ancestors());
+                    }
                 }
             }
         });
@@ -422,6 +430,18 @@ impl KnowledgeBase {
 
     pub async fn get_objects_by_classes(&self, class_names: Vec<String>) -> Result<Vec<CoCoObject>, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::GetObjectsByClasses(class_names, reply)).await
+    }
+
+    pub async fn get_object_classes(&self, object_id: String) -> Result<HashSet<String>, KnowledgeBaseError> {
+        self.ask_result(|reply| KnowledgeBaseCommand::GetObjectClasses(object_id, reply)).await
+    }
+
+    pub async fn resolve_classes(&self, classes: HashSet<String>) -> Result<HashSet<String>, KnowledgeBaseError> {
+        self.ask_result(|reply| KnowledgeBaseCommand::ResolveClasses(classes, reply)).await
+    }
+
+    pub async fn get_class_ancestors(&self) -> Result<HashMap<String, HashSet<String>>, KnowledgeBaseError> {
+        self.ask(KnowledgeBaseCommand::GetClassAncestors).await
     }
 
     pub async fn add_class_to_object(&self, object_id: String, class_name: String) -> Result<(), KnowledgeBaseError> {
@@ -893,6 +913,9 @@ enum KnowledgeBaseCommand {
     SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>), // (object_id, properties, timestamp, reply)
     ParseObject(Value, oneshot::Sender<Result<CoCoObject, CoCoError>>),                                                // (json, reply)
     SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),                       // (object_id, json, timestamp, reply)
+    GetObjectClasses(String, oneshot::Sender<Result<HashSet<String>, KnowledgeBaseError>>),                            // (object_id, reply)
+    ResolveClasses(HashSet<String>, oneshot::Sender<Result<HashSet<String>, KnowledgeBaseError>>),                     // (class_names, reply)
+    GetClassAncestors(oneshot::Sender<HashMap<String, HashSet<String>>>),                                              // (reply)
 }
 
 #[derive(Debug)]

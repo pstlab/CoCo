@@ -7,17 +7,33 @@ use axum::{
 use serde_json::json;
 use tracing::error;
 
+pub enum ServerError {
+    CoCo(CoCoError),
+    Forbidden,
+}
+
+impl From<CoCoError> for ServerError {
+    fn from(err: CoCoError) -> Self {
+        Self::CoCo(err)
+    }
+}
+
+impl IntoResponse for ServerError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::CoCo(err) => err.into_response(),
+            Self::Forbidden => (StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response(),
+        }
+    }
+}
+
 impl IntoResponse for CoCoError {
     fn into_response(self) -> Response {
         let status = match &self {
             CoCoError::JsonParse(_) | CoCoError::InvalidValue(_) => StatusCode::BAD_REQUEST,
             CoCoError::KnowledgeBase(err) => match err {
-                KnowledgeBaseError::ClassNotFound(_)
-                | KnowledgeBaseError::RuleNotFound(_)
-                | KnowledgeBaseError::ObjectNotFound(_) => StatusCode::NOT_FOUND,
-                KnowledgeBaseError::ClassAlreadyExists(_)
-                | KnowledgeBaseError::RuleAlreadyExists(_)
-                | KnowledgeBaseError::ObjectAlreadyExists(_) => StatusCode::CONFLICT,
+                KnowledgeBaseError::ClassNotFound(_) | KnowledgeBaseError::RuleNotFound(_) | KnowledgeBaseError::ObjectNotFound(_) => StatusCode::NOT_FOUND,
+                KnowledgeBaseError::ClassAlreadyExists(_) | KnowledgeBaseError::RuleAlreadyExists(_) | KnowledgeBaseError::ObjectAlreadyExists(_) => StatusCode::CONFLICT,
                 KnowledgeBaseError::InvalidInput(_) => StatusCode::BAD_REQUEST,
                 KnowledgeBaseError::ClipsError(_) => StatusCode::UNPROCESSABLE_ENTITY,
                 KnowledgeBaseError::ChannelClosed => StatusCode::INTERNAL_SERVER_ERROR,
@@ -25,9 +41,7 @@ impl IntoResponse for CoCoError {
             CoCoError::Database(err) => match err {
                 DatabaseError::NotFound(_) => StatusCode::NOT_FOUND,
                 DatabaseError::AlreadyExists(_) => StatusCode::CONFLICT,
-                DatabaseError::Connection(_)
-                | DatabaseError::Query(_)
-                | DatabaseError::Serialization(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                DatabaseError::Connection(_) | DatabaseError::Query(_) | DatabaseError::Serialization(_) => StatusCode::INTERNAL_SERVER_ERROR,
             },
         };
 

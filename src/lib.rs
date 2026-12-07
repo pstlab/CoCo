@@ -6,7 +6,10 @@ use crate::{
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::HashMap, error, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    error, fmt,
+};
 use tokio::sync::broadcast;
 use tracing::error;
 
@@ -125,6 +128,22 @@ impl<D: Database> CoCo<D> {
 
     pub async fn get_objects_by_classes(&self, class_names: Vec<String>) -> Result<Vec<CoCoObject>, CoCoError> {
         Ok(self.kb.get_objects_by_classes(class_names).await?)
+    }
+
+    pub async fn parse_object(&self, raw: Value) -> Result<CoCoObject, CoCoError> {
+        self.kb.parse_object(raw).await
+    }
+
+    pub async fn get_object_classes(&self, object_id: String) -> Result<HashSet<String>, CoCoError> {
+        Ok(self.kb.get_object_classes(object_id).await?)
+    }
+
+    pub async fn resolve_classes(&self, classes: HashSet<String>) -> Result<HashSet<String>, CoCoError> {
+        Ok(self.kb.resolve_classes(classes).await?)
+    }
+
+    pub async fn get_class_ancestors(&self) -> Result<HashMap<String, HashSet<String>>, CoCoError> {
+        Ok(self.kb.get_class_ancestors().await?)
     }
 
     pub async fn add_class_to_object(&self, object_id: String, class_name: String) -> Result<(), CoCoError> {
