@@ -65,7 +65,7 @@ impl State {
         Ok(())
     }
 
-    fn create_object(&mut self, env: &mut Environment, mut object: CoCoObject) -> Result<(), KnowledgeBaseError> {
+    fn create_object(&mut self, env: &mut Environment, mut object: CoCoObject) -> Result<CoCoObject, KnowledgeBaseError> {
         let id = object.id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| KnowledgeBaseError::InvalidInput("Object must have a non-empty id".to_owned()))?.to_owned();
 
         if self.objects.contains_key(&id) {
@@ -79,8 +79,8 @@ impl State {
         for class in resolve_hierarchy(&object.classes, &self.classes).map_err(|e| KnowledgeBaseError::InvalidInput(e.to_string()))? {
             assert_class_facts(env, &mut self.instance_facts, &mut self.property_facts, class, &id, &mut object, now)?;
         }
-        self.objects.insert(id, object);
-        Ok(())
+        self.objects.insert(id, object.clone());
+        Ok(object)
     }
 
     fn add_class_to_object(&mut self, env: &mut Environment, object_id: &str, class_name: &str) -> Result<(), KnowledgeBaseError> {
@@ -387,7 +387,7 @@ impl KnowledgeBase {
         self.ask_result(|reply| KnowledgeBaseCommand::GetRule(name, reply)).await
     }
 
-    pub async fn create_object(&self, object: CoCoObject) -> Result<(), KnowledgeBaseError> {
+    pub async fn create_object(&self, object: CoCoObject) -> Result<CoCoObject, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::CreateObject(object, reply)).await
     }
 
@@ -864,7 +864,7 @@ enum KnowledgeBaseCommand {
     CreateRule(CoCoRule, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                             // (rule, reply)
     GetRules(oneshot::Sender<Vec<CoCoRule>>),                                                                          // (reply)
     GetRule(String, oneshot::Sender<Result<CoCoRule, KnowledgeBaseError>>),                                            // (rule_name, reply)
-    CreateObject(CoCoObject, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                         // (object, reply)
+    CreateObject(CoCoObject, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                 // (object, reply)
     GetObjects(oneshot::Sender<Vec<CoCoObject>>),                                                                      // (reply)
     GetObject(String, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                        // (object_id, reply)
     GetObjectsByClasses(Vec<String>, oneshot::Sender<Result<Vec<CoCoObject>, KnowledgeBaseError>>),                    // (class_names, reply)

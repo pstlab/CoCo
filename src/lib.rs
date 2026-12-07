@@ -4,8 +4,10 @@ use crate::{
     model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue},
 };
 use jiff::Timestamp;
+use serde::Serialize;
 use serde_json::Value;
 use std::{collections::HashMap, error, fmt};
+use tokio::sync::broadcast;
 use tracing::error;
 
 pub mod db;
@@ -16,11 +18,13 @@ pub mod model;
 pub struct CoCo<D> {
     kb: KnowledgeBase,
     db: D,
+    event_tx: broadcast::Sender<CoCoEvent>,
 }
 
 impl<D: Database> CoCo<D> {
     pub async fn new(db: D) -> Result<Self, CoCoError> {
         let (kb, mut receiver) = KnowledgeBase::new();
+        let (event_tx, _) = broadcast::channel(256);
 
         let classes = db.get_classes().await?;
         let mut class_map = HashMap::with_capacity(classes.len());
@@ -38,6 +42,7 @@ impl<D: Database> CoCo<D> {
         }
 
         let event_db = db.clone();
+        let broadcast_tx = event_tx.clone();
         tokio::spawn(async move {
             while let Some(event) = receiver.recv().await {
                 match event {
@@ -45,27 +50,35 @@ impl<D: Database> CoCo<D> {
                         if let Err(e) = event_db.add_class_to_object(&object_id, &class_name).await {
                             error!("Failed to add class '{class_name}' to object '{object_id}': {e:?}");
                         }
+                        let _ = broadcast_tx.send(CoCoEvent::ClassAddedToObject { object_id, class_name });
                     }
                     KnowledgeBaseEvent::UpdatedProperties(object_id, properties) => {
                         if let Err(e) = event_db.update_properties(&object_id, &properties).await {
                             error!("Failed to update properties for object '{object_id}': {e:?}");
                         }
+                        let _ = broadcast_tx.send(CoCoEvent::PropertiesUpdated { object_id, properties });
                     }
-                    KnowledgeBaseEvent::UpdatedValues(object_id, properties, timestamp) => {
-                        if let Err(e) = event_db.update_values(&object_id, &properties, timestamp).await {
+                    KnowledgeBaseEvent::UpdatedValues(object_id, values, timestamp) => {
+                        if let Err(e) = event_db.update_values(&object_id, &values, timestamp).await {
                             error!("Failed to update values for object '{object_id}': {e:?}");
                         }
+                        let _ = broadcast_tx.send(CoCoEvent::ValuesUpdated { object_id, values, timestamp });
                     }
                 }
             }
         });
 
-        Ok(Self { kb, db })
+        Ok(Self { kb, db, event_tx })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CoCoEvent> {
+        self.event_tx.subscribe()
     }
 
     pub async fn create_class(&self, class: CoCoClass) -> Result<(), CoCoError> {
         self.kb.create_class(class.clone()).await?;
         self.db.create_class(&class).await?;
+        let _ = self.event_tx.send(CoCoEvent::ClassCreated { class });
         Ok(())
     }
 
@@ -80,6 +93,7 @@ impl<D: Database> CoCo<D> {
     pub async fn create_rule(&self, rule: CoCoRule) -> Result<(), CoCoError> {
         self.kb.create_rule(rule.clone()).await?;
         self.db.create_rule(&rule).await?;
+        let _ = self.event_tx.send(CoCoEvent::RuleCreated { rule });
         Ok(())
     }
 
@@ -94,7 +108,8 @@ impl<D: Database> CoCo<D> {
     pub async fn create_object(&self, mut object: CoCoObject) -> Result<String, CoCoError> {
         let id = self.db.create_object(&object).await?;
         object.id = Some(id.clone());
-        self.kb.create_object(object).await?;
+        let created = self.kb.create_object(object).await?;
+        let _ = self.event_tx.send(CoCoEvent::ObjectCreated { object: created });
         Ok(id)
     }
 
@@ -126,6 +141,17 @@ impl<D: Database> CoCo<D> {
     pub async fn set_values_from_json(&self, object_id: String, raw: Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
         self.kb.set_values_from_json(object_id, raw, timestamp).await
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum CoCoEvent {
+    ClassCreated { class: CoCoClass },
+    RuleCreated { rule: CoCoRule },
+    ObjectCreated { object: CoCoObject },
+    ClassAddedToObject { object_id: String, class_name: String },
+    PropertiesUpdated { object_id: String, properties: HashMap<String, CoCoValue> },
+    ValuesUpdated { object_id: String, values: HashMap<String, CoCoValue>, timestamp: Timestamp },
 }
 
 #[derive(Debug)]
