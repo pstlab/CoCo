@@ -110,6 +110,10 @@ impl<D: Database> CoCo<D> {
         Ok(self.kb.get_rule(name).await?)
     }
 
+    pub async fn parse_object(&self, raw: Value) -> Result<CoCoObject, CoCoError> {
+        self.kb.parse_object(raw).await
+    }
+
     pub async fn create_object(&self, mut object: CoCoObject) -> Result<String, CoCoError> {
         let id = self.db.create_object(&object).await?;
         object.id = Some(id.clone());
@@ -130,20 +134,8 @@ impl<D: Database> CoCo<D> {
         Ok(self.kb.get_objects_by_classes(class_names).await?)
     }
 
-    pub async fn parse_object(&self, raw: Value) -> Result<CoCoObject, CoCoError> {
-        self.kb.parse_object(raw).await
-    }
-
-    pub async fn get_object_classes(&self, object_id: String) -> Result<HashSet<String>, CoCoError> {
-        Ok(self.kb.get_object_classes(object_id).await?)
-    }
-
-    pub async fn resolve_classes(&self, classes: HashSet<String>) -> Result<HashSet<String>, CoCoError> {
-        Ok(self.kb.resolve_classes(classes).await?)
-    }
-
-    pub async fn get_class_ancestors(&self) -> Result<HashMap<String, HashSet<String>>, CoCoError> {
-        Ok(self.kb.get_class_ancestors().await?)
+    pub async fn object_has_any_class(&self, object_id: String, classes: Vec<String>) -> Result<bool, CoCoError> {
+        Ok(self.kb.object_has_any_class(object_id, classes).await?)
     }
 
     pub async fn add_class_to_object(&self, object_id: String, class_name: String) -> Result<(), CoCoError> {

@@ -17,104 +17,180 @@ use axum::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::{
-    collections::{HashMap, HashSet},
-    convert::Infallible,
-};
+use std::convert::Infallible;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
 
 #[cfg(feature = "auth")]
-use crate::server::auth::{Claims, Role, Scope};
+mod policy {
+    use super::*;
+    use crate::{
+        model::resolve_hierarchy,
+        server::auth::{Access, Claims, Role, Scope},
+    };
+    use std::collections::{HashMap, HashSet};
 
-#[derive(Clone)]
-struct Caller {
-    #[cfg(feature = "auth")]
-    role: Option<Role>,
-}
+    #[derive(Clone)]
+    pub(super) struct Caller(Option<Role>);
 
-impl Caller {
-    fn is_admin(&self) -> bool {
-        #[cfg(feature = "auth")]
-        {
-            self.role.as_ref().is_none_or(Role::is_admin)
-        }
-        #[cfg(not(feature = "auth"))]
-        {
-            true
+    impl<S: Send + Sync> FromRequestParts<S> for Caller {
+        type Rejection = Infallible;
+
+        async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+            Ok(Self(parts.extensions.get::<Claims>().map(|c| c.role.clone())))
         }
     }
 
-    fn require_admin(&self) -> Result<(), ServerError> {
-        if self.is_admin() { Ok(()) } else { Err(ServerError::Forbidden) }
-    }
-
-    fn can_read_all(&self) -> bool {
-        #[cfg(feature = "auth")]
-        {
-            match &self.role {
-                None | Some(Role::Admin) => true,
-                Some(Role::User { grants }) => grants.iter().any(|g| matches!(g.scope, Scope::AllObjects)),
+    impl Caller {
+        pub(super) fn require_admin(&self) -> Result<(), ServerError> {
+            match &self.0 {
+                None | Some(Role::Admin) => Ok(()),
+                Some(_) => Err(ServerError::Forbidden),
             }
         }
-        #[cfg(not(feature = "auth"))]
-        {
-            true
+
+        pub(super) async fn require_create<D: Database>(&self, coco: &CoCo<D>, classes: &HashSet<String>) -> Result<(), ServerError> {
+            let Some(role) = &self.0 else { return Ok(()) };
+            if role.can_create_object(classes) {
+                return Ok(());
+            }
+            if !writable_classes(role).is_empty() {
+                let map: HashMap<_, _> = coco.get_classes().await?.into_iter().map(|c| (c.name.clone(), c)).collect();
+                let effective: HashSet<_> = resolve_hierarchy(classes, &map)?.into_iter().map(|c| c.name.clone()).collect();
+                if role.can_create_object(&effective) {
+                    return Ok(());
+                }
+            }
+            Err(ServerError::Forbidden)
+        }
+
+        pub(super) async fn require_read<D: Database>(&self, coco: &CoCo<D>, object: &CoCoObject) -> Result<(), ServerError> {
+            let Some(role) = &self.0 else { return Ok(()) };
+            let id = object.id.as_deref().unwrap_or_default();
+            if role.can_read(id, &object.classes) {
+                return Ok(());
+            }
+            let allowed = readable_classes(role);
+            if !allowed.is_empty() && coco.object_has_any_class(id.to_owned(), allowed).await? {
+                return Ok(());
+            }
+            Err(ServerError::Forbidden)
+        }
+
+        pub(super) async fn require_write<D: Database>(&self, coco: &CoCo<D>, object_id: &str) -> Result<(), ServerError> {
+            let Some(role) = &self.0 else { return Ok(()) };
+            if role.can_write(object_id, &HashSet::new()) {
+                return Ok(());
+            }
+            let allowed = writable_classes(role);
+            if !allowed.is_empty() && coco.object_has_any_class(object_id.to_owned(), allowed).await? {
+                return Ok(());
+            }
+            Err(ServerError::Forbidden)
+        }
+
+        pub(super) async fn filter_readable<D: Database>(&self, coco: &CoCo<D>, objects: &mut Vec<CoCoObject>) -> Result<(), ServerError> {
+            let Some(role) = &self.0 else { return Ok(()) };
+            if role.is_admin() || matches!(role, Role::User { grants } if grants.iter().any(|g| matches!(g.scope, Scope::AllObjects))) {
+                return Ok(());
+            }
+
+            let class_map = if !readable_classes(role).is_empty() { Some(coco.get_classes().await?.into_iter().map(|c| (c.name.clone(), c)).collect::<HashMap<_, _>>()) } else { None };
+
+            objects.retain(|obj| {
+                let id = obj.id.as_deref().unwrap_or_default();
+                if role.can_read(id, &obj.classes) {
+                    return true;
+                }
+                let Some(map) = &class_map else { return false };
+                resolve_hierarchy(&obj.classes, map).map(|h| h.into_iter().map(|c| c.name.clone()).collect()).is_ok_and(|effective| role.can_read(id, &effective))
+            });
+            Ok(())
+        }
+
+        pub(super) async fn can_receive<D: Database>(&self, coco: &CoCo<D>, event: &CoCoEvent) -> bool {
+            let Some(role) = &self.0 else { return true };
+            match event {
+                CoCoEvent::ClassCreated { .. } | CoCoEvent::RuleCreated { .. } => true,
+                CoCoEvent::ObjectCreated { object } => self.require_read(coco, object).await.is_ok(),
+                CoCoEvent::ClassAddedToObject { object_id, .. } | CoCoEvent::PropertiesUpdated { object_id, .. } | CoCoEvent::ValuesUpdated { object_id, .. } => {
+                    if role.can_read(object_id, &HashSet::new()) {
+                        return true;
+                    }
+                    let allowed = readable_classes(role);
+                    !allowed.is_empty() && coco.object_has_any_class(object_id.clone(), allowed).await.unwrap_or(false)
+                }
+            }
         }
     }
 
-    fn can_read(&self, object_id: &str, effective_classes: &HashSet<String>) -> bool {
-        #[cfg(feature = "auth")]
-        {
-            self.role.as_ref().is_none_or(|r| r.can_read(object_id, effective_classes))
-        }
-        #[cfg(not(feature = "auth"))]
-        {
-            let _ = (object_id, effective_classes);
-            true
-        }
-    }
-
-    fn can_write(&self, object_id: &str, effective_classes: &HashSet<String>) -> bool {
-        #[cfg(feature = "auth")]
-        {
-            self.role.as_ref().is_none_or(|r| r.can_write(object_id, effective_classes))
-        }
-        #[cfg(not(feature = "auth"))]
-        {
-            let _ = (object_id, effective_classes);
-            true
+    fn readable_classes(role: &Role) -> Vec<String> {
+        match role {
+            Role::Admin => Vec::new(),
+            Role::User { grants } => grants
+                .iter()
+                .filter_map(|g| match &g.scope {
+                    Scope::Class(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect(),
         }
     }
 
-    fn can_create_object(&self, effective_classes: &HashSet<String>) -> bool {
-        #[cfg(feature = "auth")]
-        {
-            self.role.as_ref().is_none_or(|r| r.can_create_object(effective_classes))
+    fn writable_classes(role: &Role) -> Vec<String> {
+        match role {
+            Role::Admin => Vec::new(),
+            Role::User { grants } => grants
+                .iter()
+                .filter(|g| g.access == Access::ReadWrite)
+                .filter_map(|g| match &g.scope {
+                    Scope::Class(c) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect(),
         }
-        #[cfg(not(feature = "auth"))]
-        {
-            let _ = effective_classes;
+    }
+}
+
+#[cfg(not(feature = "auth"))]
+mod policy {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[derive(Clone)]
+    pub(super) struct Caller;
+
+    impl<S: Send + Sync> FromRequestParts<S> for Caller {
+        type Rejection = Infallible;
+
+        async fn from_request_parts(_parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+            Ok(Self)
+        }
+    }
+
+    impl Caller {
+        pub(super) fn require_admin(&self) -> Result<(), ServerError> {
+            Ok(())
+        }
+        pub(super) async fn require_create<D: Database>(&self, _: &CoCo<D>, _: &HashSet<String>) -> Result<(), ServerError> {
+            Ok(())
+        }
+        pub(super) async fn require_read<D: Database>(&self, _: &CoCo<D>, _: &CoCoObject) -> Result<(), ServerError> {
+            Ok(())
+        }
+        pub(super) async fn require_write<D: Database>(&self, _: &CoCo<D>, _: &str) -> Result<(), ServerError> {
+            Ok(())
+        }
+        pub(super) async fn filter_readable<D: Database>(&self, _: &CoCo<D>, _: &mut Vec<CoCoObject>) -> Result<(), ServerError> {
+            Ok(())
+        }
+        pub(super) async fn can_receive<D: Database>(&self, _: &CoCo<D>, _: &CoCoEvent) -> bool {
             true
         }
     }
 }
 
-impl<S: Send + Sync> FromRequestParts<S> for Caller {
-    type Rejection = Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        #[cfg(feature = "auth")]
-        let role = parts.extensions.get::<Claims>().map(|c| c.role.clone());
-        #[cfg(not(feature = "auth"))]
-        let _ = parts;
-
-        Ok(Self {
-            #[cfg(feature = "auth")]
-            role,
-        })
-    }
-}
+use policy::Caller;
 
 #[derive(Deserialize)]
 pub struct ObjectsQuery {
@@ -180,52 +256,25 @@ async fn get_objects<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Q
 
     let mut objects = if class_names.is_empty() { coco.get_objects().await? } else { coco.get_objects_by_classes(class_names).await? };
 
-    if !caller.can_read_all() {
-        let ancestors = coco.get_class_ancestors().await?;
-        objects.retain(|obj| {
-            let id = obj.id.as_deref().unwrap_or_default();
-            let effective = effective_classes(&obj.classes, &ancestors);
-            caller.can_read(id, &effective)
-        });
-    }
-
+    caller.filter_readable(&coco, &mut objects).await?;
     Ok(Json(objects))
 }
 
 async fn create_object<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Json(raw): Json<JsonValue>) -> Result<(StatusCode, Json<CreatedResponse>), ServerError> {
-    let id = if caller.is_admin() {
-        coco.create_object_from_json(raw).await?
-    } else {
-        let object = coco.parse_object(raw).await?;
-        let effective = coco.resolve_classes(object.classes.clone()).await?;
-        if !caller.can_create_object(&effective) {
-            return Err(ServerError::Forbidden);
-        }
-        coco.create_object(object).await?
-    };
-
+    let object = coco.parse_object(raw).await?;
+    caller.require_create(&coco, &object.classes).await?;
+    let id = coco.create_object(object).await?;
     Ok((StatusCode::CREATED, Json(CreatedResponse { id })))
 }
 
 async fn get_object<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Path(id): Path<String>) -> Result<Json<CoCoObject>, ServerError> {
-    if !caller.can_read_all() {
-        let effective = coco.get_object_classes(id.clone()).await?;
-        if !caller.can_read(&id, &effective) {
-            return Err(ServerError::Forbidden);
-        }
-    }
-
-    Ok(Json(coco.get_object(id).await?))
+    let object = coco.get_object(id).await?;
+    caller.require_read(&coco, &object).await?;
+    Ok(Json(object))
 }
 
 async fn set_values<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Path(id): Path<String>, Query(query): Query<SetValuesQuery>, Json(raw): Json<JsonValue>) -> Result<StatusCode, ServerError> {
-    if !caller.is_admin() {
-        let effective = coco.get_object_classes(id.clone()).await?;
-        if !caller.can_write(&id, &effective) {
-            return Err(ServerError::Forbidden);
-        }
-    }
-
+    caller.require_write(&coco, &id).await?;
     coco.set_values_from_json(id, raw, query.timestamp).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -242,7 +291,7 @@ async fn handle_socket<D: Database>(mut socket: WebSocket, coco: CoCo<D>, caller
             event = rx.recv() => {
                 match event {
                     Ok(ev) => {
-                        if !should_forward(&ev, &coco, &caller).await {
+                        if !caller.can_receive(&coco, &ev).await {
                             continue;
                         }
                         match serde_json::to_string(&ev) {
@@ -268,29 +317,4 @@ async fn handle_socket<D: Database>(mut socket: WebSocket, coco: CoCo<D>, caller
             }
         }
     }
-}
-
-async fn should_forward<D: Database>(event: &CoCoEvent, coco: &CoCo<D>, caller: &Caller) -> bool {
-    if caller.can_read_all() {
-        return true;
-    }
-
-    match event {
-        CoCoEvent::ClassCreated { .. } | CoCoEvent::RuleCreated { .. } => true,
-        CoCoEvent::ObjectCreated { object } => {
-            let id = object.id.as_deref().unwrap_or_default();
-            match coco.resolve_classes(object.classes.clone()).await {
-                Ok(effective) => caller.can_read(id, &effective),
-                Err(_) => false,
-            }
-        }
-        CoCoEvent::ClassAddedToObject { object_id, .. } | CoCoEvent::PropertiesUpdated { object_id, .. } | CoCoEvent::ValuesUpdated { object_id, .. } => match coco.get_object_classes(object_id.clone()).await {
-            Ok(effective) => caller.can_read(object_id, &effective),
-            Err(_) => false,
-        },
-    }
-}
-
-fn effective_classes(direct: &HashSet<String>, ancestors: &HashMap<String, HashSet<String>>) -> HashSet<String> {
-    direct.iter().flat_map(|c| ancestors.get(c).into_iter().flat_map(|set| set.iter().cloned())).collect()
 }
