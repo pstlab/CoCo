@@ -1,0 +1,40 @@
+use crate::{CoCoError, db::DatabaseError, kb::KnowledgeBaseError};
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde_json::json;
+use tracing::error;
+
+impl IntoResponse for CoCoError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            CoCoError::JsonParse(_) | CoCoError::InvalidValue(_) => StatusCode::BAD_REQUEST,
+            CoCoError::KnowledgeBase(err) => match err {
+                KnowledgeBaseError::ClassNotFound(_)
+                | KnowledgeBaseError::RuleNotFound(_)
+                | KnowledgeBaseError::ObjectNotFound(_) => StatusCode::NOT_FOUND,
+                KnowledgeBaseError::ClassAlreadyExists(_)
+                | KnowledgeBaseError::RuleAlreadyExists(_)
+                | KnowledgeBaseError::ObjectAlreadyExists(_) => StatusCode::CONFLICT,
+                KnowledgeBaseError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+                KnowledgeBaseError::ClipsError(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                KnowledgeBaseError::ChannelClosed => StatusCode::INTERNAL_SERVER_ERROR,
+            },
+            CoCoError::Database(err) => match err {
+                DatabaseError::NotFound(_) => StatusCode::NOT_FOUND,
+                DatabaseError::AlreadyExists(_) => StatusCode::CONFLICT,
+                DatabaseError::Connection(_)
+                | DatabaseError::Query(_)
+                | DatabaseError::Serialization(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            },
+        };
+
+        if status.is_server_error() {
+            error!("Internal server error: {self}");
+        }
+
+        (status, Json(json!({ "error": self.to_string() }))).into_response()
+    }
+}

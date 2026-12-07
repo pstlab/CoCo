@@ -13,6 +13,8 @@ use tracing::error;
 pub mod db;
 pub mod kb;
 pub mod model;
+#[cfg(feature = "server")]
+pub mod server;
 
 #[derive(Clone)]
 pub struct CoCo<D> {
