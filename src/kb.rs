@@ -285,7 +285,7 @@ impl KnowledgeBase {
                         let _ = reply.send(state.borrow().classes.get(&name).ok_or_else(|| KnowledgeBaseError::ClassNotFound(name)).cloned());
                     }
                     KnowledgeBaseCommand::CreateRule(rule, reply) => {
-                        let res = state.borrow_mut().create_rule(&mut env, rule.clone());
+                        let res = state.borrow_mut().create_rule(&mut env, rule);
                         if res.is_ok() {
                             let _ = env.run(-1);
                         }

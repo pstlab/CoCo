@@ -146,6 +146,7 @@ impl error::Error for CoCoError {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::KnowledgeBase(err) => Some(err),
+            Self::Database(err) => Some(err),
             _ => None,
         }
     }
@@ -154,10 +155,10 @@ impl error::Error for CoCoError {
 impl fmt::Display for CoCoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CoCoError::JsonParse(msg) => write!(f, "JSON parse error: {}", msg),
-            CoCoError::InvalidValue(msg) => write!(f, "Invalid value: {}", msg),
-            CoCoError::KnowledgeBase(err) => write!(f, "Knowledge base error: {}", err),
-            CoCoError::Database(err) => write!(f, "Database error: {:?}", err),
+            CoCoError::JsonParse(msg) => write!(f, "JSON parse error: {msg}"),
+            CoCoError::InvalidValue(msg) => write!(f, "Invalid value: {msg}"),
+            CoCoError::KnowledgeBase(err) => write!(f, "Knowledge base error: {err}"),
+            CoCoError::Database(err) => write!(f, "Database error: {err}"),
         }
     }
 }
