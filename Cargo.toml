@@ -13,13 +13,13 @@ name = "coco"
 
 [[bin]]
 name = "coco-server"
-path = "src/bin/server.rs"
 required-features = ["server"]
 
 [features]
-default = ["mongodb"]
+default = ["mongodb", "server"]
 mongodb = ["dep:mongodb"]
-server = []
+server = ["dep:axum", "dep:tower-http"]
+auth = ["server", "dep:jsonwebtoken"]
 
 [dependencies]
 tokio = { version = "1.54.1", features = ["full"] }
@@ -28,5 +28,10 @@ jiff = { version = "1.1.0", features = ["serde"] }
 serde = "1.0.229"
 serde_json = "1.0.157"
 mongodb = { version = "3.10.2", optional = true }
+axum = { version = "0.8.9", features = ["ws"], optional = true }
+tower-http = { version = "0.7.1", features = ["fs"], optional = true }
+jsonwebtoken = { version = "12.0.0", optional = true, features = [
+    "rust_crypto",
+] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"

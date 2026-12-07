@@ -238,6 +238,19 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
     Ok(CoCoObject { id, classes: classes_set, properties, values })
 }
 
+pub fn values_from_json(raw: &JsonValue, object_classes: &HashSet<String>, classes: &HashMap<String, CoCoClass>) -> Result<HashMap<String, CoCoValue>, CoCoError> {
+    let obj = raw.as_object().ok_or_else(|| CoCoError::JsonParse(format!("Expected JSON object for values, got: {raw}")))?;
+    let hierarchy = resolve_hierarchy(object_classes, classes)?;
+
+    let mut map = HashMap::with_capacity(obj.len());
+    for (k, v) in obj {
+        let prop_def = hierarchy.iter().find_map(|c| c.static_properties.as_ref().and_then(|p| p.get(k)).or_else(|| c.dynamic_properties.as_ref().and_then(|p| p.get(k)))).ok_or_else(|| CoCoError::InvalidValue(format!("Unknown property '{k}'")))?;
+
+        map.insert(k.clone(), value_from_json(v, prop_def).map_err(|e| CoCoError::JsonParse(format!("Invalid value for property '{k}': {e}")))?);
+    }
+    Ok(map)
+}
+
 pub(super) fn resolve_hierarchy<'a>(classes: &HashSet<String>, registry: &'a HashMap<String, CoCoClass>) -> Result<Vec<&'a CoCoClass>, CoCoError> {
     let mut result = Vec::new();
     let mut visited = HashSet::new();

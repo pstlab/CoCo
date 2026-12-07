@@ -1,6 +1,8 @@
-use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoRule, CoCoValue, TimedValue, resolve_hierarchy};
+use crate::CoCoError;
+use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoRule, CoCoValue, TimedValue, object_from_json, resolve_hierarchy, values_from_json};
 use clips::{ClipsError, ClipsValue, Env, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type};
 use jiff::Timestamp;
+use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt::Write;
@@ -144,6 +146,13 @@ impl State {
             let _ = self.event_tx.send(KnowledgeBaseEvent::UpdatedValues(object_id.to_string(), vals, now));
         }
 
+        Ok(())
+    }
+
+    fn set_values_from_json(&mut self, env: &mut Environment, object_id: &str, raw: &Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
+        let object = self.objects.get(object_id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(object_id.to_owned()))?;
+        let properties = values_from_json(raw, &object.classes, &self.classes)?;
+        self.set_values(env, object_id, &properties, timestamp)?;
         Ok(())
     }
 
@@ -327,6 +336,16 @@ impl KnowledgeBase {
                         }
                         let _ = reply.send(res);
                     }
+                    KnowledgeBaseCommand::ParseObject(raw, reply) => {
+                        let _ = reply.send(object_from_json(&raw, &state.borrow().classes));
+                    }
+                    KnowledgeBaseCommand::SetValuesFromJson(object_id, raw, timestamp, reply) => {
+                        let res = state.borrow_mut().set_values_from_json(&mut env, &object_id, &raw, timestamp);
+                        if res.is_ok() {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(res);
+                    }
                 }
             }
         });
@@ -390,6 +409,14 @@ impl KnowledgeBase {
 
     pub async fn set_values(&self, object_id: String, properties: HashMap<String, CoCoValue>, timestamp: Option<Timestamp>) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::SetValues(object_id, properties, timestamp, reply)).await
+    }
+
+    pub async fn parse_object(&self, raw: Value) -> Result<CoCoObject, CoCoError> {
+        self.ask(|reply| KnowledgeBaseCommand::ParseObject(raw, reply)).await?
+    }
+
+    pub async fn set_values_from_json(&self, object_id: String, raw: Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
+        self.ask(|reply| KnowledgeBaseCommand::SetValuesFromJson(object_id, raw, timestamp, reply)).await?
     }
 }
 
@@ -843,6 +870,8 @@ enum KnowledgeBaseCommand {
     GetObjectsByClasses(Vec<String>, oneshot::Sender<Result<Vec<CoCoObject>, KnowledgeBaseError>>),                    // (class_names, reply)
     AddClassToObject(String, String, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                 // (object_id, class_name, reply)
     SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>), // (object_id, properties, timestamp, reply)
+    ParseObject(Value, oneshot::Sender<Result<CoCoObject, CoCoError>>),                                                // (json, reply)
+    SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),                       // (object_id, json, timestamp, reply)
 }
 
 #[derive(Debug)]

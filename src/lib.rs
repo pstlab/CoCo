@@ -4,6 +4,7 @@ use crate::{
     model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue},
 };
 use jiff::Timestamp;
+use serde_json::Value;
 use std::{collections::HashMap, error, fmt};
 use tracing::error;
 
@@ -115,6 +116,15 @@ impl<D: Database> CoCo<D> {
 
     pub async fn set_values(&self, object_id: String, properties: HashMap<String, CoCoValue>, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
         Ok(self.kb.set_values(object_id, properties, timestamp).await?)
+    }
+
+    pub async fn create_object_from_json(&self, raw: Value) -> Result<String, CoCoError> {
+        let object = self.kb.parse_object(raw).await?;
+        self.create_object(object).await
+    }
+
+    pub async fn set_values_from_json(&self, object_id: String, raw: Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
+        self.kb.set_values_from_json(object_id, raw, timestamp).await
     }
 }
 
