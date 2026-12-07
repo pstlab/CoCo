@@ -1,9 +1,10 @@
 use crate::{
     db::{Database, DatabaseError},
     kb::{KnowledgeBase, KnowledgeBaseError, KnowledgeBaseEvent},
-    model::CoCoClass,
+    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue},
 };
-use std::{error, fmt};
+use jiff::Timestamp;
+use std::{collections::HashMap, error, fmt};
 use tracing::error;
 
 pub mod db;
@@ -17,8 +18,23 @@ pub struct CoCo<D> {
 }
 
 impl<D: Database> CoCo<D> {
-    pub fn new(db: D) -> Self {
+    pub async fn new(db: D) -> Result<Self, CoCoError> {
         let (kb, mut receiver) = KnowledgeBase::new();
+
+        let classes = db.get_classes().await?;
+        let mut class_map = HashMap::with_capacity(classes.len());
+        for class in classes {
+            class_map.insert(class.name.clone(), class.clone());
+            kb.create_class(class).await?;
+        }
+
+        for object in db.get_objects(&class_map).await? {
+            kb.create_object(object).await?;
+        }
+
+        for rule in db.get_rules().await? {
+            kb.create_rule(rule).await?;
+        }
 
         let event_db = db.clone();
         tokio::spawn(async move {
@@ -42,13 +58,63 @@ impl<D: Database> CoCo<D> {
                 }
             }
         });
-        Self { kb, db }
+
+        Ok(Self { kb, db })
     }
 
     pub async fn create_class(&self, class: CoCoClass) -> Result<(), CoCoError> {
+        self.kb.create_class(class.clone()).await?;
         self.db.create_class(&class).await?;
-        self.kb.create_class(class).await?;
         Ok(())
+    }
+
+    pub async fn get_classes(&self) -> Result<Vec<CoCoClass>, CoCoError> {
+        Ok(self.kb.get_classes().await?)
+    }
+
+    pub async fn get_class(&self, name: String) -> Result<CoCoClass, CoCoError> {
+        Ok(self.kb.get_class(name).await?)
+    }
+
+    pub async fn create_rule(&self, rule: CoCoRule) -> Result<(), CoCoError> {
+        self.kb.create_rule(rule.clone()).await?;
+        self.db.create_rule(&rule).await?;
+        Ok(())
+    }
+
+    pub async fn get_rules(&self) -> Result<Vec<CoCoRule>, CoCoError> {
+        Ok(self.kb.get_rules().await?)
+    }
+
+    pub async fn get_rule(&self, name: String) -> Result<CoCoRule, CoCoError> {
+        Ok(self.kb.get_rule(name).await?)
+    }
+
+    pub async fn create_object(&self, mut object: CoCoObject) -> Result<String, CoCoError> {
+        let id = self.db.create_object(&object).await?;
+        object.id = Some(id.clone());
+        self.kb.create_object(object).await?;
+        Ok(id)
+    }
+
+    pub async fn get_objects(&self) -> Result<Vec<CoCoObject>, CoCoError> {
+        Ok(self.kb.get_objects().await?)
+    }
+
+    pub async fn get_object(&self, id: String) -> Result<CoCoObject, CoCoError> {
+        Ok(self.kb.get_object(id).await?)
+    }
+
+    pub async fn get_objects_by_classes(&self, class_names: Vec<String>) -> Result<Vec<CoCoObject>, CoCoError> {
+        Ok(self.kb.get_objects_by_classes(class_names).await?)
+    }
+
+    pub async fn add_class_to_object(&self, object_id: String, class_name: String) -> Result<(), CoCoError> {
+        Ok(self.kb.add_class_to_object(object_id, class_name).await?)
+    }
+
+    pub async fn set_values(&self, object_id: String, properties: HashMap<String, CoCoValue>, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
+        Ok(self.kb.set_values(object_id, properties, timestamp).await?)
     }
 }
 
