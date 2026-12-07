@@ -1,5 +1,5 @@
 use crate::{
-    db::{Database, DatabaseBaseError},
+    db::{Database, DatabaseError},
     kb::{KnowledgeBase, KnowledgeBaseError, KnowledgeBaseEvent},
     model::CoCoClass,
 };
@@ -61,7 +61,13 @@ pub enum CoCoError {
     // Error from the knowledge base
     KnowledgeBase(KnowledgeBaseError),
     // Error from the database
-    Database(DatabaseBaseError),
+    Database(DatabaseError),
+}
+
+impl From<DatabaseError> for CoCoError {
+    fn from(err: DatabaseError) -> Self {
+        Self::Database(err)
+    }
 }
 
 impl From<KnowledgeBaseError> for CoCoError {
