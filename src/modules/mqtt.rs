@@ -1,3 +1,38 @@
+//! Bidirectional MQTT v5 integration module for [`CoCo`].
+//!
+//! Enabled via the `mqtt` Cargo feature, this module bridges a [`CoCo`] instance
+//! with an MQTT v5 broker so that external IoT devices and services can both
+//! observe knowledge-base events and push property updates.
+//!
+//! # Topic Layout
+//!
+//! All topics are rooted at the configured prefix (default: `"coco"`):
+//!
+//! | Topic | Direction | Payload |
+//! | :--- | :--- | :--- |
+//! | `{prefix}/events` | Outbound | JSON-serialized [`CoCoEvent`] for schema/lifecycle events (`class-created`, `rule-created`, `object-created`, `class-added-to-object`). |
+//! | `{prefix}/{object_id}/static` | Bidirectional | JSON object mapping static property names to values. |
+//! | `{prefix}/{object_id}/dynamic` | Bidirectional | JSON object `{"values": { ... }, "timestamp": ...}`. On inbound messages, `timestamp` is optional and accepts either an RFC 3339 string or Unix epoch seconds. |
+//!
+//! Inbound subscriptions use MQTT v5 `no_local = true` to prevent echo loops
+//! from messages published by CoCo itself, and are automatically re-established
+//! on every broker reconnection (`ConnAck`).
+//!
+//! # Example
+//!
+//! ```no_run
+//! use coco::{CoCo, CoCoError, db::Database, modules::mqtt::MqttModule};
+//!
+//! async fn attach_mqtt<D: Database>(coco: CoCo<D>) -> Result<CoCo<D>, CoCoError> {
+//!     let mqtt = MqttModule::new("localhost", 1883)
+//!         .with_client_id("coco-lab")
+//!         .with_topic_prefix("lab/coco")
+//!         .with_credentials("user", "password");
+//!
+//!     coco.with_module(mqtt).await
+//! }
+//! ```
+
 use crate::{CoCo, CoCoError, CoCoEvent, db::Database, modules::CoCoModule};
 use jiff::Timestamp;
 use rumqttc::v5::{
@@ -12,6 +47,11 @@ use std::{env, time::Duration};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, info, trace, warn};
 
+/// Configuration and runtime bridge for connecting [`CoCo`] to an MQTT v5 broker.
+///
+/// Construct an instance with [`MqttModule::new`] or [`MqttModule::from_env`],
+/// customize it with the builder methods, and register it via
+/// [`CoCo::with_module`].
 pub struct MqttModule {
     broker: String,
     port: u16,
@@ -21,6 +61,10 @@ pub struct MqttModule {
 }
 
 impl MqttModule {
+    /// Creates a new MQTT module targeting `broker:port`.
+    ///
+    /// Uses `"coco-client"` as the default client ID, `"coco"` as the topic
+    /// prefix, and connects without authentication credentials.
     pub fn new(broker: impl Into<String>, port: u16) -> Self {
         Self {
             broker: broker.into(),
@@ -31,21 +75,39 @@ impl MqttModule {
         }
     }
 
+    /// Sets the MQTT client identifier sent during connection.
+    ///
+    /// Configure distinct client IDs when multiple CoCo instances share the
+    /// same broker to avoid session takeovers.
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
         self.client_id = client_id.into();
         self
     }
 
+    /// Sets the root topic prefix used for all published and subscribed topics.
+    ///
+    /// Leading and trailing `/` characters are stripped automatically
+    /// (for example, `"/lab/coco/"` becomes `"lab/coco"`).
     pub fn with_topic_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.topic_prefix = prefix.into().trim_matches('/').to_owned();
         self
     }
 
+    /// Sets the username and password used to authenticate with the MQTT broker.
     pub fn with_credentials(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
         self.credentials = Some((username.into(), password.into()));
         self
     }
 
+    /// Builds an [`MqttModule`] from environment variables.
+    ///
+    /// | Variable | Default | Description |
+    /// | :--- | :--- | :--- |
+    /// | `MQTT_BROKER` | `"localhost"` | Broker hostname or IP address. |
+    /// | `MQTT_PORT` | `1883` | Broker TCP port. |
+    /// | `MQTT_CLIENT_ID` | `"coco-client"` | MQTT client identifier. |
+    /// | `MQTT_TOPIC_PREFIX` | `"coco"` | Root topic prefix. |
+    /// | `MQTT_USERNAME` / `MQTT_PASSWORD` | *(unset)* | Broker credentials (both must be set to enable authentication). |
     pub fn from_env() -> Self {
         let broker = env::var("MQTT_BROKER").unwrap_or_else(|_| "localhost".to_owned());
         let port = env::var("MQTT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(1883);
@@ -66,6 +128,15 @@ impl MqttModule {
 }
 
 impl<D: Database> CoCoModule<D> for MqttModule {
+    /// Starts the MQTT v5 client and spawns two background Tokio tasks:
+    ///
+    /// 1. **Outbound publisher**: subscribes to [`CoCo::subscribe`] and forwards
+    ///    knowledge-base events to `{prefix}/events`, `{prefix}/{object_id}/static`,
+    ///    and `{prefix}/{object_id}/dynamic` with QoS 1 (`AtLeastOnce`).
+    /// 2. **Inbound event loop**: polls the broker connection (retrying every
+    ///    2 seconds on error), subscribes to `{prefix}/+/static` and
+    ///    `{prefix}/+/dynamic` with `no_local = true` upon every `ConnAck`, and
+    ///    applies incoming JSON updates via [`CoCo::set_values_from_json`].
     async fn init(self, coco: CoCo<D>) -> Result<(), CoCoError> {
         info!("Starting MQTT client '{}' connecting to {}:{}", self.client_id, self.broker, self.port);
 
@@ -194,6 +265,7 @@ impl<D: Database> CoCoModule<D> for MqttModule {
     }
 }
 
+/// Parses a JSON timestamp encoded either as an RFC 3339 string or as Unix epoch seconds.
 fn parse_timestamp(val: &Value) -> Option<Timestamp> {
     if let Some(s) = val.as_str() {
         s.parse().ok()

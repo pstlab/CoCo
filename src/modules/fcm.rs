@@ -1,3 +1,64 @@
+//! Firebase Cloud Messaging (FCM) push-notification module for [`CoCo`].
+//!
+//! Enabled via the `fcm` Cargo feature, this module integrates Google's FCM HTTP
+//! v1 API with a [`CoCo`] knowledge base so that CLIPS rules can trigger push
+//! notifications directly to devices associated with a CoCo object.
+//!
+//! # CLIPS UDF
+//!
+//! Calling [`CoCo::with_module`] registers the `send-message` user-defined
+//! function in the CLIPS environment:
+//!
+//! ```text
+//! (send-message <object-id> <title> <message>)
+//! ```
+//!
+//! - `<object-id>` (`SYMBOL`): identifier of the target CoCo object.
+//! - `<title>` (`STRING`): notification title.
+//! - `<message>` (`STRING`): notification body.
+//!
+//! Delivery runs asynchronously on the Tokio runtime: tokens are loaded from
+//! the configured [`FcmTokenStore`], an OAuth 2.0 bearer token is obtained from
+//! the Google service account key, and each registered device is notified.
+//! Tokens rejected by FCM with HTTP `404` and `"UNREGISTERED"` are removed from
+//! the store automatically.
+//!
+//! ```clips
+//! (defrule alert-high-temperature
+//!     (Sensor_temperature (id ?id) (value ?t&:(> ?t 30.0)))
+//!     =>
+//!     (send-message ?id "Temperature Alert" "Sensor reading exceeded 30°C"))
+//! ```
+//!
+//! # HTTP Endpoints
+//!
+//! When the `server` feature is also enabled, [`FcmModule::router`] provides
+//! protected HTTP endpoints to register and unregister device tokens under the
+//! standard hierarchical RBAC checks:
+//!
+//! | Method & Path | Body | Success | Description |
+//! | :--- | :--- | :--- | :--- |
+//! | `POST /tokens/{id}` | `{"token": "..."}` | `204 No Content` | Associates an FCM device token with object `{id}`. |
+//! | `DELETE /tokens/{id}` | `{"token": "..."}` | `204 No Content` | Removes an FCM device token from object `{id}`. |
+//!
+//! # Example
+//!
+//! ```no_run
+//! use coco::{
+//!     CoCo, CoCoError,
+//!     db::Database,
+//!     modules::fcm::{FcmModule, FcmTokenStore},
+//! };
+//!
+//! async fn attach_fcm<D: Database, S: FcmTokenStore>(
+//!     coco: CoCo<D>,
+//!     store: S,
+//! ) -> Result<CoCo<D>, CoCoError> {
+//!     let fcm = FcmModule::new("my-firebase-project", "/path/to/service-account.json", store);
+//!     coco.with_module(fcm).await
+//! }
+//! ```
+
 use crate::{
     CoCo, CoCoError,
     db::{Database, DatabaseError},
@@ -11,9 +72,22 @@ use tokio::runtime::Handle;
 use tracing::{error, trace, warn};
 use yup_oauth2::{ServiceAccountAuthenticator, read_service_account_key};
 
+/// Persistent storage backend for FCM device registration tokens.
+///
+/// Tokens are indexed by CoCo object ID, allowing a single object to notify
+/// multiple registered client devices. When the `mongodb` feature is enabled,
+/// a default implementation is provided for `MongoDB` backed by the
+/// `"fcm_tokens"` collection.
 pub trait FcmTokenStore: Clone + Send + Sync + 'static {
+    /// Associates `token` with `object_id`, ignoring duplicates.
     fn add_token(&self, object_id: &str, token: &str) -> impl Future<Output = Result<(), DatabaseError>> + Send;
+
+    /// Removes `token` from the set associated with `object_id`.
     fn remove_token(&self, object_id: &str, token: &str) -> impl Future<Output = Result<(), DatabaseError>> + Send;
+
+    /// Returns all FCM registration tokens currently associated with `object_id`.
+    ///
+    /// Returns an empty `Vec` if no tokens have been registered for the object.
     fn get_tokens(&self, object_id: &str) -> impl Future<Output = Result<Vec<String>, DatabaseError>> + Send;
 }
 
@@ -45,6 +119,13 @@ impl FcmTokenStore for crate::db::mongodb::MongoDB {
     }
 }
 
+/// Configuration and runtime bridge for sending Firebase Cloud Messaging push
+/// notifications from [`CoCo`] rules.
+///
+/// Construct an instance with [`FcmModule::new`] or [`FcmModule::from_env`],
+/// register the `send-message` CLIPS UDF via [`CoCo::with_module`], and
+/// optionally mount [`FcmModule::router`] on the HTTP server to expose token
+/// management endpoints.
 #[derive(Clone)]
 pub struct FcmModule<S> {
     project_id: String,
@@ -53,16 +134,35 @@ pub struct FcmModule<S> {
 }
 
 impl<S: FcmTokenStore> FcmModule<S> {
+    /// Creates a new FCM module for the given Firebase `project_id`, Google
+    /// service account JSON `credentials_path`, and token `store`.
     pub fn new(project_id: impl Into<String>, credentials_path: impl Into<PathBuf>, store: S) -> Self {
         Self { project_id: project_id.into(), credentials_path: credentials_path.into(), store }
     }
 
+    /// Builds an [`FcmModule`] from environment variables.
+    ///
+    /// | Variable | Required | Description |
+    /// | :--- | :--- | :--- |
+    /// | `FCM_PROJECT_ID` | Yes | Firebase / Google Cloud project ID. |
+    /// | `GOOGLE_APPLICATION_CREDENTIALS` | Yes | Path to the service account JSON key file. |
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::Module`] if either environment variable is unset.
     pub fn from_env(store: S) -> Result<Self, CoCoError> {
         let project_id = env::var("FCM_PROJECT_ID").map_err(|_| CoCoError::Module("FCM_PROJECT_ID environment variable is not set".to_owned()))?;
         let credentials_path = env::var("GOOGLE_APPLICATION_CREDENTIALS").map_err(|_| CoCoError::Module("GOOGLE_APPLICATION_CREDENTIALS environment variable is not set".to_owned()))?;
         Ok(Self::new(project_id, credentials_path, store))
     }
 
+    /// Builds an Axum [`axum::Router`] exposing `POST /tokens/{id}` and
+    /// `DELETE /tokens/{id}` for managing device tokens.
+    ///
+    /// Mount this router using [`crate::server::CoCoServer::nest_protected`]
+    /// (for example at `"/fcm"`) so that JWT authentication is enforced. Both
+    /// endpoints verify that the target object exists and that the caller has
+    /// read permission on it.
     #[cfg(feature = "server")]
     pub fn router<D: Database>(&self, coco: CoCo<D>) -> axum::Router {
         http::router(coco, self.store.clone())
@@ -70,6 +170,14 @@ impl<S: FcmTokenStore> FcmModule<S> {
 }
 
 impl<D: Database, S: FcmTokenStore> CoCoModule<D> for FcmModule<S> {
+    /// Loads the Google service account credentials, initializes the OAuth 2.0
+    /// authenticator, and registers the `send-message` CLIPS UDF on `coco`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::Module`] if reading the service account key or
+    /// building the authenticator fails, or [`CoCoError::KnowledgeBase`] if
+    /// registering the CLIPS UDF fails.
     async fn init(self, coco: CoCo<D>) -> Result<(), CoCoError> {
         let key = read_service_account_key(&self.credentials_path).await.map_err(|e| CoCoError::Module(format!("Failed to read service account key from '{}': {e}", self.credentials_path.display())))?;
 
@@ -152,8 +260,11 @@ impl<D: Database, S: FcmTokenStore> CoCoModule<D> for FcmModule<S> {
     }
 }
 
+/// Error returned when a single FCM HTTP v1 delivery attempt fails.
 struct FcmError {
     message: String,
+    /// `true` when FCM explicitly indicates the target registration token is no
+    /// longer valid and should be pruned from storage.
     unregistered: bool,
 }
 
@@ -163,6 +274,7 @@ impl fmt::Display for FcmError {
     }
 }
 
+/// Sends a single notification payload via the FCM HTTP v1 API.
 async fn send_message(client: &Client, url: &str, access_token: &str, token: &str, title: &str, message: &str) -> Result<(), FcmError> {
     let payload = json!({
         "message": {
