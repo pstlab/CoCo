@@ -1,3 +1,4 @@
+use axum::Router;
 #[cfg(feature = "fcm")]
 use coco::modules::fcm;
 #[cfg(feature = "mqtt")]
@@ -11,6 +12,7 @@ use coco::{
     },
 };
 use std::error::Error;
+use tower_http::services::ServeDir;
 use tracing::warn;
 use tracing_subscriber::{EnvFilter, fmt};
 
@@ -44,6 +46,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let jwt = jwt_from_env()?;
 
     let server = CoCoServer::new(coco.clone(), auth, jwt);
+
+    let server = match std::env::var("COCO_STATIC_DIR") {
+        Ok(dir) if std::path::Path::new(&dir).is_dir() => {
+            tracing::info!("Serving static web UI from '{dir}'");
+            server.merge_public(Router::new().fallback_service(ServeDir::new(dir)))
+        }
+        Ok(dir) => {
+            warn!("COCO_STATIC_DIR='{dir}' does not exist or is not a directory, skipping static web UI serving");
+            server
+        }
+        Err(_) => {
+            warn!("COCO_STATIC_DIR not set, skipping static web UI serving");
+            server
+        }
+    };
 
     #[cfg(feature = "fcm")]
     let server = match fcm {

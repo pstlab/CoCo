@@ -178,6 +178,7 @@ function resolveBaseUrl(raw: string): string {
   const trimmed = raw.replace(/\/+$/, "");
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (typeof globalThis.location !== "undefined") {
+    if (!trimmed) return globalThis.location.origin;
     const prefix = trimmed.startsWith("/") ? "" : "/";
     return `${globalThis.location.origin}${prefix}${trimmed}`;
   }

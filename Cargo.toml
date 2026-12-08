@@ -20,7 +20,7 @@ name = "coco-server"
 required-features = ["cli"]
 
 [features]
-default = ["mongodb"]
+default = ["mongodb", "cli"]
 mongodb = ["dep:mongodb"]
 server = ["dep:axum", "dep:jsonwebtoken", "dep:argon2", "tokio/net"]
 mqtt = ["dep:rumqttc", "tokio/time"]
@@ -31,6 +31,7 @@ cli = [
     "dep:tracing-subscriber",
     "tokio/macros",
     "tokio/rt-multi-thread",
+    "dep:tower-http",
 ]
 
 [dependencies]
@@ -56,6 +57,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "rustls",
 ], optional = true }
 yup-oauth2 = { version = "12", optional = true }
+tower-http = { version = "0.7.1", features = ["fs"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
