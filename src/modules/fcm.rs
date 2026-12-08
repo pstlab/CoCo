@@ -1,8 +1,9 @@
 //! Firebase Cloud Messaging (FCM) push-notification module for [`CoCo`].
 //!
-//! Enabled via the `fcm` Cargo feature, this module integrates Google's FCM HTTP
-//! v1 API with a [`CoCo`] knowledge base so that CLIPS rules can trigger push
-//! notifications directly to devices associated with a CoCo object.
+//! Enabled via the `fcm` Cargo feature (which implies `server`), this module
+//! integrates Google's FCM HTTP v1 API with a [`CoCo`] knowledge base so that
+//! CLIPS rules can trigger push notifications directly to devices associated
+//! with a CoCo object.
 //!
 //! # CLIPS UDF
 //!
@@ -32,9 +33,8 @@
 //!
 //! # HTTP Endpoints
 //!
-//! When the `server` feature is also enabled, [`FcmModule::router`] provides
-//! protected HTTP endpoints to register and unregister device tokens under the
-//! standard hierarchical RBAC checks:
+//! [`FcmModule::router`] provides protected HTTP endpoints to register and
+//! unregister device tokens under the standard hierarchical RBAC checks:
 //!
 //! | Method & Path | Body | Success | Description |
 //! | :--- | :--- | :--- | :--- |
@@ -48,14 +48,19 @@
 //!     CoCo, CoCoError,
 //!     db::Database,
 //!     modules::fcm::{FcmModule, FcmTokenStore},
+//!     server::CoCoServer,
 //! };
 //!
-//! async fn attach_fcm<D: Database, S: FcmTokenStore>(
+//! async fn attach_fcm<D: Database, FcmTokenStore S:>(
 //!     coco: CoCo<D>,
+//!     server: CoCoServer,
 //!     store: S,
-//! ) -> Result<CoCo<D>, CoCoError> {
+//! ) -> Result<(CoCo<D>, CoCoServer), CoCoError> {
 //!     let fcm = FcmModule::new("my-firebase-project", "/path/to/service-account.json", store);
-//!     coco.with_module(fcm).await
+//!     let router = fcm.router(coco.clone());
+//!     let coco = coco.with_module(fcm).await?;
+//!     let server = server.nest_protected("/fcm", router);
+//!     Ok((coco, server))
 //! }
 //! ```
 
@@ -63,9 +68,17 @@ use crate::{
     CoCo, CoCoError,
     db::{Database, DatabaseError},
     modules::CoCoModule,
+    server::{ServerError, routes::Caller},
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::post,
 };
 use clips::{ClipsValue, Type};
-use reqwest::{Client, StatusCode};
+use reqwest::Client;
+use serde::Deserialize;
 use serde_json::json;
 use std::{env, fmt, path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
@@ -123,9 +136,9 @@ impl FcmTokenStore for crate::db::mongodb::MongoDB {
 /// notifications from [`CoCo`] rules.
 ///
 /// Construct an instance with [`FcmModule::new`] or [`FcmModule::from_env`],
-/// register the `send-message` CLIPS UDF via [`CoCo::with_module`], and
-/// optionally mount [`FcmModule::router`] on the HTTP server to expose token
-/// management endpoints.
+/// register the `send-message` CLIPS UDF via [`CoCo::with_module`], and mount
+/// [`FcmModule::router`] on the HTTP server to expose token management
+/// endpoints.
 #[derive(Clone)]
 pub struct FcmModule<S> {
     project_id: String,
@@ -156,16 +169,15 @@ impl<S: FcmTokenStore> FcmModule<S> {
         Ok(Self::new(project_id, credentials_path, store))
     }
 
-    /// Builds an Axum [`axum::Router`] exposing `POST /tokens/{id}` and
+    /// Builds an Axum [`Router`] exposing `POST /tokens/{id}` and
     /// `DELETE /tokens/{id}` for managing device tokens.
     ///
     /// Mount this router using [`crate::server::CoCoServer::nest_protected`]
     /// (for example at `"/fcm"`) so that JWT authentication is enforced. Both
     /// endpoints verify that the target object exists and that the caller has
     /// read permission on it.
-    #[cfg(feature = "server")]
-    pub fn router<D: Database>(&self, coco: CoCo<D>) -> axum::Router {
-        http::router(coco, self.store.clone())
+    pub fn router<D: Database>(&self, coco: CoCo<D>) -> Router {
+        Router::new().route("/tokens/{id}", post(add_token::<D, S>).delete(remove_token::<D, S>)).with_state(FcmState { coco, store: self.store.clone() })
     }
 }
 
@@ -260,6 +272,43 @@ impl<D: Database, S: FcmTokenStore> CoCoModule<D> for FcmModule<S> {
     }
 }
 
+#[derive(Clone)]
+struct FcmState<D, S> {
+    coco: CoCo<D>,
+    store: S,
+}
+
+#[derive(Deserialize)]
+struct TokenPayload {
+    token: String,
+}
+
+async fn add_token<D: Database, S: FcmTokenStore>(caller: Caller, State(state): State<FcmState<D, S>>, Path(id): Path<String>, Json(payload): Json<TokenPayload>) -> Result<StatusCode, ServerError> {
+    let token = payload.token.trim();
+    if token.is_empty() {
+        return Err(CoCoError::InvalidValue("FCM token cannot be empty".to_owned()).into());
+    }
+
+    let object = state.coco.get_object(id.clone()).await?;
+    caller.require_read(&state.coco, &object).await?;
+
+    state.store.add_token(&id, token).await.map_err(CoCoError::from)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_token<D: Database, S: FcmTokenStore>(caller: Caller, State(state): State<FcmState<D, S>>, Path(id): Path<String>, Json(payload): Json<TokenPayload>) -> Result<StatusCode, ServerError> {
+    let token = payload.token.trim();
+    if token.is_empty() {
+        return Err(CoCoError::InvalidValue("FCM token cannot be empty".to_owned()).into());
+    }
+
+    let object = state.coco.get_object(id.clone()).await?;
+    caller.require_read(&state.coco, &object).await?;
+
+    state.store.remove_token(&id, token).await.map_err(CoCoError::from)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Error returned when a single FCM HTTP v1 delivery attempt fails.
 struct FcmError {
     message: String,
@@ -296,60 +345,6 @@ async fn send_message(client: &Client, url: &str, access_token: &str, token: &st
     let body = response.text().await.unwrap_or_default();
     Err(FcmError {
         message: format!("FCM returned status {status}"),
-        unregistered: status == StatusCode::NOT_FOUND && body.contains("\"UNREGISTERED\""),
+        unregistered: status == reqwest::StatusCode::NOT_FOUND && body.contains("\"UNREGISTERED\""),
     })
-}
-
-#[cfg(feature = "server")]
-mod http {
-    use super::*;
-    use crate::server::{ServerError, routes::Caller};
-    use axum::{
-        Json, Router,
-        extract::{Path, State},
-        http::StatusCode as HttpStatus,
-        routing::post,
-    };
-    use serde::Deserialize;
-
-    #[derive(Clone)]
-    struct FcmState<D, S> {
-        coco: CoCo<D>,
-        store: S,
-    }
-
-    #[derive(Deserialize)]
-    struct TokenPayload {
-        token: String,
-    }
-
-    pub(super) fn router<D: Database, S: FcmTokenStore>(coco: CoCo<D>, store: S) -> Router {
-        Router::new().route("/tokens/{id}", post(add_token::<D, S>).delete(remove_token::<D, S>)).with_state(FcmState { coco, store })
-    }
-
-    async fn add_token<D: Database, S: FcmTokenStore>(caller: Caller, State(state): State<FcmState<D, S>>, Path(id): Path<String>, Json(payload): Json<TokenPayload>) -> Result<HttpStatus, ServerError> {
-        let token = payload.token.trim();
-        if token.is_empty() {
-            return Err(CoCoError::InvalidValue("FCM token cannot be empty".to_owned()).into());
-        }
-
-        let object = state.coco.get_object(id.clone()).await?;
-        caller.require_read(&state.coco, &object).await?;
-
-        state.store.add_token(&id, token).await.map_err(CoCoError::from)?;
-        Ok(HttpStatus::NO_CONTENT)
-    }
-
-    async fn remove_token<D: Database, S: FcmTokenStore>(caller: Caller, State(state): State<FcmState<D, S>>, Path(id): Path<String>, Json(payload): Json<TokenPayload>) -> Result<HttpStatus, ServerError> {
-        let token = payload.token.trim();
-        if token.is_empty() {
-            return Err(CoCoError::InvalidValue("FCM token cannot be empty".to_owned()).into());
-        }
-
-        let object = state.coco.get_object(id.clone()).await?;
-        caller.require_read(&state.coco, &object).await?;
-
-        state.store.remove_token(&id, token).await.map_err(CoCoError::from)?;
-        Ok(HttpStatus::NO_CONTENT)
-    }
 }
