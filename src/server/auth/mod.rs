@@ -54,7 +54,7 @@ pub struct Grant {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "role", rename_all = "kebab-case")]
+#[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Role {
     Admin,
     User {
@@ -82,17 +82,10 @@ impl Role {
         }
     }
 
-    pub fn can_create_object(&self, object_classes: &HashSet<String>) -> bool {
+    pub fn can_write_all(&self) -> bool {
         match self {
             Self::Admin => true,
-            Self::User { grants } => grants.iter().any(|g| {
-                g.access == Access::ReadWrite
-                    && match &g.scope {
-                        Scope::AllObjects => true,
-                        Scope::Class(c) => object_classes.contains(c),
-                        Scope::Object(_) => false,
-                    }
-            }),
+            Self::User { grants } => grants.iter().any(|g| g.access == Access::ReadWrite && matches!(g.scope, Scope::AllObjects)),
         }
     }
 }
@@ -279,6 +272,9 @@ async fn list_users<A: AuthProvider>(Extension(claims): Extension<Claims>, State
 async fn update_user<A: AuthProvider>(Extension(claims): Extension<Claims>, State(state): State<AuthState<A>>, Path(id): Path<String>, Json(update): Json<UserUpdate>) -> Result<Json<UserInfo>, StatusCode> {
     if !claims.role.is_admin() {
         return Err(StatusCode::FORBIDDEN);
+    }
+    if claims.sub == id {
+        return Err(StatusCode::BAD_REQUEST);
     }
     Ok(Json(state.provider.update_user(&id, update).await?))
 }

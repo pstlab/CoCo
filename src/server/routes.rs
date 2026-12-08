@@ -51,17 +51,27 @@ mod policy {
 
         pub(super) async fn require_create<D: Database>(&self, coco: &CoCo<D>, classes: &HashSet<String>) -> Result<(), ServerError> {
             let Some(role) = &self.0 else { return Ok(()) };
-            if role.can_create_object(classes) {
+            if role.can_write_all() {
                 return Ok(());
             }
-            if !writable_classes(role).is_empty() {
-                let map: HashMap<_, _> = coco.get_classes().await?.into_iter().map(|c| (c.name.clone(), c)).collect();
-                let effective: HashSet<_> = resolve_hierarchy(classes, &map)?.into_iter().map(|c| c.name.clone()).collect();
-                if role.can_create_object(&effective) {
-                    return Ok(());
+            let allowed: HashSet<_> = writable_classes(role).into_iter().collect();
+            if allowed.is_empty() {
+                return Err(ServerError::Forbidden);
+            }
+            if classes.iter().all(|c| allowed.contains(c)) {
+                return Ok(());
+            }
+            let map: HashMap<_, _> = coco.get_classes().await?.into_iter().map(|c| (c.name.clone(), c)).collect();
+            for class_name in classes {
+                if allowed.contains(class_name) {
+                    continue;
+                }
+                let hierarchy = resolve_hierarchy(&HashSet::from([class_name.clone()]), &map)?;
+                if !hierarchy.iter().any(|c| allowed.contains(&c.name)) {
+                    return Err(ServerError::Forbidden);
                 }
             }
-            Err(ServerError::Forbidden)
+            Ok(())
         }
 
         pub(super) async fn require_read<D: Database>(&self, coco: &CoCo<D>, object: &CoCoObject) -> Result<(), ServerError> {

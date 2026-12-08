@@ -112,6 +112,16 @@ impl<D: Database> CoCo<D> {
     }
 
     pub async fn create_object(&self, mut object: CoCoObject) -> Result<String, CoCoError> {
+        if object.id.as_deref().is_some_and(|s| s.trim().is_empty()) {
+            return Err(CoCoError::InvalidValue("Object 'id' cannot be empty".to_owned()));
+        }
+        if object.id.as_deref().is_some_and(|s| s.chars().any(char::is_whitespace)) {
+            return Err(CoCoError::InvalidValue("Object 'id' cannot contain whitespace".to_owned()));
+        }
+        if object.classes.is_empty() {
+            return Err(CoCoError::InvalidValue("Object must belong to at least one class".to_owned()));
+        }
+
         let id = self.db.create_object(&object).await?;
         object.id = Some(id.clone());
         let created = self.kb.create_object(object).await?;

@@ -71,7 +71,7 @@ impl MongoAuth {
     }
 
     pub async fn ensure_admin(&self, username: &str, password: &str) -> Result<(), DatabaseError> {
-        let admins = self.users().count_documents(doc! { "role.role": "admin" }).await?;
+        let admins = self.users().count_documents(doc! { "role.type": "admin" }).await?;
         if admins > 0 {
             return Ok(());
         }

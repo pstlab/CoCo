@@ -179,6 +179,12 @@ where
 pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -> Result<CoCoObject, CoCoError> {
     let id = match raw.get("id") {
         None | Some(JsonValue::Null) => None,
+        Some(JsonValue::String(s)) if s.trim().is_empty() => {
+            return Err(CoCoError::InvalidValue("Field 'id' cannot be empty".to_string()));
+        }
+        Some(JsonValue::String(s)) if s.chars().any(char::is_whitespace) => {
+            return Err(CoCoError::InvalidValue("Field 'id' cannot contain whitespace".to_string()));
+        }
         Some(JsonValue::String(s)) => Some(s.clone()),
         Some(other) => return Err(CoCoError::JsonParse(format!("Expected string for 'id', got: {}", other))),
     };
@@ -193,6 +199,9 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
             return Err(CoCoError::JsonParse(format!("Expected string in 'classes' array, got: {}", class_name)));
         };
         classes_set.insert(class_name_str.to_string());
+    }
+    if classes_set.is_empty() {
+        return Err(CoCoError::InvalidValue("Field 'classes' must contain at least one class".to_string()));
     }
 
     let hierarchy = resolve_hierarchy(&classes_set, classes)?;
@@ -458,5 +467,16 @@ mod tests {
         };
         let err = value_from_json(&json!([1]), &prop).unwrap_err();
         assert!(matches!(err, CoCoError::JsonParse(msg) if msg == "Expected object reference array, got: [1]"));
+    }
+
+    #[test]
+    fn empty_id_and_empty_classes_are_rejected() {
+        let classes = sample_classes();
+
+        let err = object_from_json(&json!({"id": "  ", "classes": ["Device"]}), &classes).unwrap_err();
+        assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("'id'")));
+
+        let err = object_from_json(&json!({"classes": []}), &classes).unwrap_err();
+        assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("'classes'")));
     }
 }
