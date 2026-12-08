@@ -16,7 +16,7 @@ name = "coco-server"
 required-features = ["server"]
 
 [features]
-default = ["mongodb", "server", "auth"]
+default = ["mongodb"]
 mongodb = ["dep:mongodb"]
 server = ["dep:axum", "dep:tower-http", "dep:tracing-subscriber"]
 auth = ["server", "dep:jsonwebtoken", "dep:argon2"]

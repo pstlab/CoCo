@@ -76,7 +76,7 @@ impl MongoAuth {
             return Ok(());
         }
 
-        let password_hash = hash_password(password.to_owned()).await.map_err(|e| DatabaseError::Serialization(e))?;
+        let password_hash = hash_password(password.to_owned()).await.map_err(DatabaseError::Serialization)?;
 
         let admin = UserDoc {
             id: ObjectId::new().to_hex(),

@@ -298,7 +298,7 @@ impl KnowledgeBase {
                         let _ = reply.send(state.borrow().classes.values().cloned().collect());
                     }
                     KnowledgeBaseCommand::GetClass(name, reply) => {
-                        let _ = reply.send(state.borrow().classes.get(&name).ok_or_else(|| KnowledgeBaseError::ClassNotFound(name)).cloned());
+                        let _ = reply.send(state.borrow().classes.get(&name).ok_or(KnowledgeBaseError::ClassNotFound(name)).cloned());
                     }
                     KnowledgeBaseCommand::CreateRule(rule, reply) => {
                         let res = state.borrow_mut().create_rule(&mut env, rule);
@@ -311,7 +311,7 @@ impl KnowledgeBase {
                         let _ = reply.send(state.borrow().rules.values().cloned().collect());
                     }
                     KnowledgeBaseCommand::GetRule(name, reply) => {
-                        let _ = reply.send(state.borrow().rules.get(&name).ok_or_else(|| KnowledgeBaseError::RuleNotFound(name)).cloned());
+                        let _ = reply.send(state.borrow().rules.get(&name).ok_or(KnowledgeBaseError::RuleNotFound(name)).cloned());
                     }
                     KnowledgeBaseCommand::ParseObject(raw, reply) => {
                         let _ = reply.send(object_from_json(&raw, &state.borrow().classes));
@@ -327,7 +327,7 @@ impl KnowledgeBase {
                         let _ = reply.send(state.borrow().objects.values().cloned().collect());
                     }
                     KnowledgeBaseCommand::GetObject(id, reply) => {
-                        let _ = reply.send(state.borrow().objects.get(&id).ok_or_else(|| KnowledgeBaseError::ObjectNotFound(id)).cloned());
+                        let _ = reply.send(state.borrow().objects.get(&id).ok_or(KnowledgeBaseError::ObjectNotFound(id)).cloned());
                     }
                     KnowledgeBaseCommand::GetObjectsByClasses(class_names, reply) => {
                         let _ = reply.send(state.borrow().get_objects_by_classes(&class_names));
