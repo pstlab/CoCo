@@ -1,8 +1,7 @@
 use crate::{
     db::DatabaseError,
-    server::auth::{AuthProvider, Role, UserInfo, UserStatus, UserUpdate},
+    server::auth::{AuthProvider, Role, UserInfo, UserStatus, UserUpdate, hash_password, verify_password},
 };
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::http::StatusCode;
 use mongodb::{
     Client, Collection, IndexModel,
@@ -11,7 +10,6 @@ use mongodb::{
     options::{IndexOptions, ReturnDocument},
 };
 use serde::{Deserialize, Serialize};
-use tokio::task;
 use tracing::{error, info, warn};
 
 #[derive(Serialize, Deserialize)]
@@ -215,19 +213,4 @@ impl AuthProvider for MongoAuth {
 
         Ok(())
     }
-}
-
-async fn hash_password(password: String) -> Result<String, String> {
-    task::spawn_blocking(move || Argon2::default().hash_password(password.as_bytes()).map(|h| h.to_string()).map_err(|e| e.to_string())).await.map_err(|e| e.to_string())?
-}
-
-async fn verify_password(password: String, hash: String) -> Result<bool, StatusCode> {
-    task::spawn_blocking(move || {
-        let Ok(parsed) = PasswordHash::new(&hash) else {
-            return false;
-        };
-        Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }

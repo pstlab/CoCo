@@ -1,3 +1,4 @@
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, Request, State},
@@ -10,6 +11,7 @@ use jiff::Timestamp;
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use tokio::task;
 
 #[cfg(feature = "mongodb")]
 pub mod mongodb;
@@ -317,4 +319,19 @@ fn is_websocket_upgrade(req: &Request) -> bool {
 
 fn extract_query_token(req: &Request) -> Option<&str> {
     req.uri().query()?.split('&').find_map(|pair| pair.strip_prefix("token=")).filter(|t| !t.is_empty())
+}
+
+pub async fn hash_password(password: String) -> Result<String, String> {
+    task::spawn_blocking(move || Argon2::default().hash_password(password.as_bytes()).map(|h| h.to_string()).map_err(|e| e.to_string())).await.map_err(|e| e.to_string())?
+}
+
+pub async fn verify_password(password: String, hash: String) -> Result<bool, StatusCode> {
+    task::spawn_blocking(move || {
+        let Ok(parsed) = PasswordHash::new(&hash) else {
+            return false;
+        };
+        Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
