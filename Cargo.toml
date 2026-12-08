@@ -21,14 +21,15 @@ required-features = ["cli"]
 [features]
 default = ["mongodb"]
 mongodb = ["dep:mongodb"]
-server = [
-    "dep:axum",
-    "tokio/net",
+server = ["dep:axum", "tokio/net"]
+auth = ["server", "dep:jsonwebtoken", "dep:argon2"]
+cli = [
+    "mongodb",
+    "server",
+    "dep:tracing-subscriber",
     "tokio/macros",
     "tokio/rt-multi-thread",
 ]
-auth = ["server", "dep:jsonwebtoken", "dep:argon2"]
-cli = ["mongodb", "server", "dep:tracing-subscriber"]
 
 [dependencies]
 tokio = { version = "1.54.1", features = ["rt", "sync"] }
