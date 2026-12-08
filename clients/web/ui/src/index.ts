@@ -5,6 +5,7 @@ export { CoCoObject, ObjectGroupItem, ObjectsList } from "./object";
 export { CoCoOffcanvas } from "./offcanvas";
 export { CoCoRule, RulesList } from "./rule";
 export { taxonomy } from "./taxonomy";
+export { UsersPage } from "./users";
 export { UserButton } from "./user";
 export {
   getClassInstances,

@@ -4,6 +4,7 @@ import { App, flick, Navbar, NavbarItem, NavbarList, OffcanvasBrand } from "@rat
 import { CoCoOffcanvas } from "./offcanvas";
 import { taxonomy } from "./taxonomy";
 import { UserButton } from "./user";
+import { UsersPage } from "./users";
 import { class_diagram } from "./class_diagram";
 
 const landing_page = (): VNode =>
@@ -81,7 +82,7 @@ export function CoCoApp(store: CoCoStore): VNode {
         insert: () => {
           unsubStore?.();
           unsubStore = store.subscribe(() => {
-            if (!store.isAuthenticated) {
+            if (!store.isAuthenticated || (flick.ctx.page_title === "Users" && !store.isAdmin)) {
               flick.ctx.current_page = landing_page;
               flick.ctx.page_title = "Home";
             }
@@ -97,42 +98,56 @@ export function CoCoApp(store: CoCoStore): VNode {
     [(flick.ctx.current_page as () => VNode)(), CoCoOffcanvas(store)],
   );
 
+  const navItems = [
+    NavbarItem(
+      h("i.fas.fa-home"),
+      () => {
+        flick.ctx.current_page = landing_page;
+        flick.ctx.page_title = "Home";
+        flick.redraw();
+      },
+      false,
+      "Home",
+    ),
+    NavbarItem(
+      h("i.fas.fa-project-diagram"),
+      () => {
+        flick.ctx.current_page = () => taxonomy(store);
+        flick.ctx.page_title = "Taxonomy";
+        flick.redraw();
+      },
+      false,
+      "Taxonomy",
+    ),
+    NavbarItem(
+      h("i.fas.fa-sitemap"),
+      () => {
+        flick.ctx.current_page = () => class_diagram(store);
+        flick.ctx.page_title = "Class Diagram";
+        flick.redraw();
+      },
+      false,
+      "Class Diagram",
+    ),
+  ];
+
+  if (store.isAdmin) {
+    navItems.push(
+      NavbarItem(
+        h("i.fas.fa-users"),
+        () => {
+          flick.ctx.current_page = () => UsersPage(store);
+          flick.ctx.page_title = "Users";
+          flick.redraw();
+        },
+        false,
+        "Users",
+      ),
+    );
+  }
+
   return App(
-    Navbar(OffcanvasBrand("CoCo"), [
-      NavbarList([
-        NavbarItem(
-          h("i.fas.fa-home"),
-          () => {
-            flick.ctx.current_page = landing_page;
-            flick.ctx.page_title = "Home";
-            flick.redraw();
-          },
-          false,
-          "Home",
-        ),
-        NavbarItem(
-          h("i.fas.fa-project-diagram"),
-          () => {
-            flick.ctx.current_page = () => taxonomy(store);
-            flick.ctx.page_title = "Taxonomy";
-            flick.redraw();
-          },
-          false,
-          "Taxonomy",
-        ),
-        NavbarItem(
-          h("i.fas.fa-sitemap"),
-          () => {
-            flick.ctx.current_page = () => class_diagram(store);
-            flick.ctx.page_title = "Class Diagram";
-            flick.redraw();
-          },
-          false,
-          "Class Diagram",
-        ),
-      ]),
-      UserButton(store),
-    ]),
+    Navbar(OffcanvasBrand("CoCo"), [NavbarList(navItems), UserButton(store)]),
     content,
   );
 }
