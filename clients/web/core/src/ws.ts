@@ -20,8 +20,23 @@ export class CoCoWebSocket {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly allListeners = new Set<EventListener>();
   private readonly typedListeners = new Map<CoCoEvent["type"], Set<EventListener>>();
+  private readonly openListeners = new Set<() => void>();
+  private readonly closeListeners = new Set<(ev: CloseEvent) => void>();
 
-  constructor(private readonly http: HttpClient, private readonly options: WebSocketOptions = {},) { }
+  constructor(private readonly http: HttpClient, private readonly options: WebSocketOptions = {}) {
+    if (options.onOpen) this.openListeners.add(options.onOpen);
+    if (options.onClose) this.closeListeners.add(options.onClose);
+  }
+
+  onOpen(listener: () => void): () => void {
+    this.openListeners.add(listener);
+    return () => { this.openListeners.delete(listener); };
+  }
+
+  onClose(listener: (ev: CloseEvent) => void): () => void {
+    this.closeListeners.add(listener);
+    return () => { this.closeListeners.delete(listener); };
+  }
 
   get isConnected(): boolean {
     return this.socket?.readyState === WebSocket.OPEN;
@@ -30,6 +45,7 @@ export class CoCoWebSocket {
   connect(): void {
     this.generation += 1;
     this.shouldReconnect = this.options.reconnect ?? true;
+    this.attempt = 0;
     this.clearTimer();
     this.socket?.close();
     this.socket = null;
@@ -39,6 +55,7 @@ export class CoCoWebSocket {
   disconnect(): void {
     this.generation += 1;
     this.shouldReconnect = false;
+    this.attempt = 0;
     this.clearTimer();
     this.socket?.close();
     this.socket = null;
@@ -92,7 +109,7 @@ export class CoCoWebSocket {
         return;
       }
       this.attempt = 0;
-      this.options.onOpen?.();
+      for (const fn of this.openListeners) fn();
     };
 
     ws.onmessage = (msg) => {
@@ -116,7 +133,7 @@ export class CoCoWebSocket {
     ws.onclose = (ev) => {
       if (gen !== this.generation) return;
       this.socket = null;
-      this.options.onClose?.(ev);
+      for (const fn of this.closeListeners) fn(ev);
       if (this.shouldReconnect) this.scheduleReconnect(gen);
     };
   }

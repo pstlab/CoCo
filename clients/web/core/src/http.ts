@@ -67,28 +67,48 @@ export class HttpClient {
   readonly baseUrl: string;
   readonly storage: TokenStorage;
   private readonly fetchImpl: typeof globalThis.fetch;
-  private readonly onAuthExpired?: () => void;
+  private readonly authExpiredListeners = new Set<() => void>();
+  private readonly tokensRefreshedListeners = new Set<(tokens: TokenPair) => void>();
   private refreshInFlight: Promise<TokenPair> | null = null;
 
   constructor(options: HttpClientOptions) {
     this.baseUrl = resolveBaseUrl(options.baseUrl);
     this.storage = options.storage ?? new MemoryTokenStorage();
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.onAuthExpired = options.onAuthExpired;
+    if (options.onAuthExpired) {
+      this.authExpiredListeners.add(options.onAuthExpired);
+    }
+  }
+
+  onAuthExpired(listener: () => void): () => void {
+    this.authExpiredListeners.add(listener);
+    return () => {
+      this.authExpiredListeners.delete(listener);
+    };
+  }
+
+  onTokensRefreshed(listener: (tokens: TokenPair) => void): () => void {
+    this.tokensRefreshedListeners.add(listener);
+    return () => {
+      this.tokensRefreshedListeners.delete(listener);
+    };
   }
 
   async request<T = void>(method: string, path: string, options: RequestOptions = {},): Promise<T> {
     const auth = options.auth ?? true;
+    const usedToken = auth ? this.storage.getTokens()?.access_token : undefined;
     const res = await this.send(method, path, options, auth);
 
-    if (res.status === 401 && auth && this.storage.getTokens()?.refresh_token) {
-      try {
-        await this.refresh();
-      } catch {
-        throw await toApiError(res);
+    if (res.status === 401 && auth) {
+      const current = this.storage.getTokens();
+      if (current?.refresh_token) {
+        void res.body?.cancel().catch(() => { });
+        if (current.access_token === usedToken) {
+          await this.refresh();
+        }
+        const retry = await this.send(method, path, options, true);
+        return parseResponse<T>(retry);
       }
-      const retry = await this.send(method, path, options, true);
-      return parseResponse<T>(retry);
     }
 
     return parseResponse<T>(res);
@@ -110,11 +130,12 @@ export class HttpClient {
           auth: false,
         });
         this.storage.setTokens(tokens);
+        for (const fn of this.tokensRefreshedListeners) fn(tokens);
         return tokens;
       } catch (err) {
         if (err instanceof CoCoApiError && (err.status === 401 || err.status === 403)) {
           this.storage.clear();
-          this.onAuthExpired?.();
+          for (const fn of this.authExpiredListeners) fn();
         }
         throw err;
       }

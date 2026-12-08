@@ -1,0 +1,55 @@
+{
+  "name": "@pstlab/coco-ui",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "UI components for the CoCo cognitive architecture built with Flick and Bootstrap",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pstlab/CoCo.git",
+    "directory": "clients/web/ui"
+  },
+  "keywords": [
+    "coco",
+    "reasoner",
+    "ui",
+    "flick"
+  ],
+  "author": "pstlab",
+  "license": "Apache-2.0",
+  "bugs": {
+    "url": "https://github.com/pstlab/CoCo/issues"
+  },
+  "homepage": "https://github.com/pstlab/CoCo#readme",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "dev": "vite playground",
+    "build:playground": "vite build playground",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@pstlab/coco": "^0.1.0",
+    "echarts": "^6.1.0",
+    "highlight.js": "^11.12.0",
+    "mermaid": "^12.4.1",
+    "svg-pan-zoom": "^3.6.2"
+  },
+  "peerDependencies": {
+    "@ratiosolver/flick": "^0.2.12",
+    "bootstrap": "^5.3.8",
+    "snabbdom": "^3.6.4"
+  },
+  "devDependencies": {
+    "@fortawesome/fontawesome-free": "^7.3.1",
+    "@types/bootstrap": "^5.2.11",
+    "vite": "^8.2.1"
+  }
+}
