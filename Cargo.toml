@@ -1,6 +1,6 @@
 [package]
 name = "coco-reasoner"
-version = "0.3.0"
+version = "0.3.1"
 authors = ["Riccardo De Benedictis"]
 edition = "2024"
 rust-version = "1.88"
@@ -19,9 +19,10 @@ name = "coco-server"
 required-features = ["cli"]
 
 [features]
-default = ["mongodb", "cli"]
+default = ["mongodb", "cli", "mqtt"]
 mongodb = ["dep:mongodb"]
 server = ["dep:axum", "dep:jsonwebtoken", "dep:argon2", "tokio/net"]
+mqtt = ["dep:rumqttc", "tokio/time"]
 cli = [
     "mongodb",
     "server",
@@ -47,6 +48,7 @@ argon2 = { version = "0.6", optional = true }
 tracing-subscriber = { version = "0.3", features = [
     "env-filter",
 ], optional = true }
+rumqttc = { version = "0.25", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

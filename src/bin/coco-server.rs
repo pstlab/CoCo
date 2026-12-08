@@ -7,6 +7,7 @@ use coco::{
     },
 };
 use std::error::Error;
+use tracing::warn;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[tokio::main]
@@ -15,6 +16,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let db = MongoDB::from_env().await?;
     let coco = CoCo::new(db).await?;
+    #[cfg(feature = "mqtt")]
+    let coco = if std::env::var("MQTT_BROKER").is_ok() {
+        coco.with_module(coco::modules::mqtt::MqttModule::from_env()).await?
+    } else {
+        warn!("MQTT_BROKER not set, skipping MQTT module initialization");
+        coco
+    };
     let auth = MongoAuth::from_env().await?;
     let jwt = jwt_from_env()?;
 

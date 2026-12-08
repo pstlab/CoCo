@@ -13,6 +13,7 @@ use tracing::error;
 pub mod db;
 pub mod kb;
 pub mod model;
+pub mod modules;
 #[cfg(feature = "server")]
 pub mod server;
 
@@ -71,6 +72,11 @@ impl<D: Database> CoCo<D> {
         });
 
         Ok(Self { kb, db, event_tx })
+    }
+
+    pub async fn with_module<M: modules::CoCoModule<D>>(self, module: M) -> Result<Self, CoCoError> {
+        module.init(self.clone()).await?;
+        Ok(self)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<CoCoEvent> {
@@ -184,6 +190,8 @@ pub enum CoCoError {
     KnowledgeBase(KnowledgeBaseError),
     // Error from the database
     Database(DatabaseError),
+    // Error from a module
+    ModuleError(String),
 }
 
 impl From<DatabaseError> for CoCoError {
@@ -214,6 +222,7 @@ impl fmt::Display for CoCoError {
             CoCoError::JsonParse(msg) => write!(f, "JSON parse error: {msg}"),
             CoCoError::InvalidValue(msg) => write!(f, "Invalid value: {msg}"),
             CoCoError::KnowledgeBase(err) => write!(f, "Knowledge base error: {err}"),
+            CoCoError::ModuleError(msg) => write!(f, "Module error: {msg}"),
             CoCoError::Database(err) => write!(f, "Database error: {err}"),
         }
     }
