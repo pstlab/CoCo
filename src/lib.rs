@@ -6,10 +6,7 @@ use crate::{
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    collections::{HashMap, HashSet},
-    error, fmt,
-};
+use std::{collections::HashMap, error, fmt};
 use tokio::sync::broadcast;
 use tracing::error;
 
