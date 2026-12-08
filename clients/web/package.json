@@ -1,0 +1,14 @@
+{
+  "name": "coco-web-workspace",
+  "private": true,
+  "workspaces": [
+    "core"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

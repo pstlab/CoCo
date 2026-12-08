@@ -1,0 +1,47 @@
+{
+  "name": "@pstlab/coco",
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "description": "TypeScript client for the CoCo (Combined deduCtiOn and abduCtiOn) cognitive architecture",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./fcm": {
+      "types": "./dist/modules/fcm.d.ts",
+      "import": "./dist/modules/fcm.js"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pstlab/CoCo.git",
+    "directory": "clients/web/core"
+  },
+  "keywords": [
+    "reasoner",
+    "api",
+    "abduction",
+    "deduction"
+  ],
+  "author": "Riccardo De Benedictis",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/pstlab/CoCo/issues"
+  },
+  "homepage": "https://github.com/pstlab/CoCo#readme",
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build"
+  }
+}
