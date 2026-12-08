@@ -53,13 +53,16 @@
 use crate::{
     db::{Database, DatabaseError},
     kb::{KnowledgeBase, KnowledgeBaseError, KnowledgeBaseEvent},
-    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue},
+    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue},
 };
 use clips::{ClipsValue, Type, UDFContext, UdfEnv};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::HashMap, error, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    error, fmt,
+};
 use tokio::sync::broadcast;
 use tracing::error;
 
@@ -276,6 +279,41 @@ impl<D: Database> CoCo<D> {
     /// class inheritance).
     pub async fn get_objects_by_classes(&self, class_names: Vec<String>) -> Result<Vec<CoCoObject>, CoCoError> {
         Ok(self.kb.get_objects_by_classes(class_names).await?)
+    }
+
+    /// Retrieves historical dynamic property values for `object_id` within the
+    /// inclusive range `[from, to]`, grouped by property name and ordered
+    /// chronologically.
+    ///
+    /// When `to` is `None`, [`Timestamp::now`] is used. When `properties` is
+    /// `Some`, only the requested dynamic properties are queried and returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::InvalidValue`] if `from > to` or if any requested
+    /// property is not a dynamic property of `object_id`,
+    /// [`CoCoError::KnowledgeBase`] if `object_id` does not exist, or
+    /// [`CoCoError::Database`] if querying the backend fails.
+    pub async fn get_values_history(&self, object_id: String, from: Timestamp, to: Option<Timestamp>, properties: Option<HashSet<String>>) -> Result<HashMap<String, Vec<TimedValue>>, CoCoError> {
+        let to = to.unwrap_or_else(Timestamp::now);
+        if from > to {
+            return Err(CoCoError::InvalidValue("'from' timestamp cannot be after 'to'".to_owned()));
+        }
+
+        let object = self.kb.get_object(object_id.clone()).await?;
+        let classes: HashMap<String, CoCoClass> = self.kb.get_classes().await?.into_iter().map(|c| (c.name.clone(), c)).collect();
+
+        if let Some(ref props) = properties {
+            let hierarchy = crate::model::resolve_hierarchy(&object.classes, &classes)?;
+            for prop in props {
+                let exists = hierarchy.iter().any(|c| c.dynamic_properties.as_ref().is_some_and(|dp| dp.contains_key(prop)));
+                if !exists {
+                    return Err(CoCoError::InvalidValue(format!("Unknown dynamic property '{prop}'")));
+                }
+            }
+        }
+
+        Ok(self.db.get_values_history(&object_id, &object.classes, &classes, from, to, properties.as_ref()).await?)
     }
 
     /// Checks whether the object identified by `object_id` belongs to at least

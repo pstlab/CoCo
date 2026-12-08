@@ -1,7 +1,7 @@
 use crate::{
     CoCo, CoCoEvent,
     db::Database,
-    model::{CoCoClass, CoCoObject, CoCoRule, resolve_hierarchy},
+    model::{CoCoClass, CoCoObject, CoCoRule, TimedValue, resolve_hierarchy},
     server::{
         auth::{Access, Claims, Role, Scope},
         error::ServerError,
@@ -162,6 +162,13 @@ struct CreatedResponse {
     id: String,
 }
 
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    pub from: Timestamp,
+    pub to: Option<Timestamp>,
+    pub properties: Option<String>,
+}
+
 pub fn coco_routes<S, D>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -175,6 +182,7 @@ where
         .route("/rules/{name}", get(get_rule::<D>))
         .route("/objects", get(get_objects::<D>).post(create_object::<D>))
         .route("/objects/{id}", get(get_object::<D>).patch(set_values::<D>))
+        .route("/objects/{id}/history", get(get_object_history::<D>))
         .route("/ws", get(ws_handler::<D>))
 }
 
@@ -213,6 +221,16 @@ async fn get_objects<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Q
 
     caller.filter_readable(&coco, &mut objects).await?;
     Ok(Json(objects))
+}
+
+async fn get_object_history<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Path(id): Path<String>, Query(query): Query<HistoryQuery>) -> Result<Json<HashMap<String, Vec<TimedValue>>>, ServerError> {
+    let object = coco.get_object(id.clone()).await?;
+    caller.require_read(&coco, &object).await?;
+
+    let properties = query.properties.map(|s| s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect::<HashSet<_>>()).filter(|set| !set.is_empty());
+
+    let history = coco.get_values_history(id, query.from, query.to, properties).await?;
+    Ok(Json(history))
 }
 
 async fn create_object<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Json(raw): Json<JsonValue>) -> Result<(StatusCode, Json<CreatedResponse>), ServerError> {

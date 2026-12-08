@@ -1,6 +1,6 @@
 use crate::{
     db::{Database, DatabaseError},
-    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, object_from_json},
+    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue, object_from_json, resolve_hierarchy, value_from_json},
 };
 use jiff::Timestamp;
 use mongodb::{
@@ -9,7 +9,7 @@ use mongodb::{
     error::{self, ErrorKind, WriteFailure},
     options::IndexOptions,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
 pub struct MongoDB {
@@ -111,6 +111,73 @@ impl Database for MongoDB {
             objects.push(obj);
         }
         Ok(objects)
+    }
+
+    async fn get_values_history(&self, object_id: &str, object_classes: &HashSet<String>, classes: &HashMap<String, CoCoClass>, from: Timestamp, to: Timestamp, properties: Option<&HashSet<String>>) -> Result<HashMap<String, Vec<TimedValue>>, DatabaseError> {
+        if properties.is_some_and(HashSet::is_empty) {
+            return Ok(HashMap::new());
+        }
+
+        let hierarchy = resolve_hierarchy(object_classes, classes).map_err(|e| DatabaseError::Serialization(e.to_string()))?;
+        let mut prop_defs = HashMap::new();
+        for class in hierarchy {
+            if let Some(dp) = &class.dynamic_properties {
+                for (name, prop) in dp {
+                    prop_defs.entry(name.as_str()).or_insert(prop);
+                }
+            }
+        }
+
+        let collection = self.db.collection::<Document>("object_data");
+        let mut find = collection
+            .find(doc! {
+                "object_id": object_id,
+                "timestamp": {
+                    "$gte": DateTime::from_millis(from.as_millisecond()),
+                    "$lte": DateTime::from_millis(to.as_millisecond()),
+                },
+            })
+            .sort(doc! { "timestamp": 1 });
+
+        if let Some(props) = properties {
+            let mut projection = doc! { "_id": 0, "timestamp": 1 };
+            for prop in props {
+                projection.insert(format!("values.{prop}"), 1);
+            }
+            find = find.projection(projection);
+        }
+
+        let mut cursor = find.await?;
+        let mut history: HashMap<String, Vec<TimedValue>> = HashMap::new();
+
+        while cursor.advance().await? {
+            let mut doc = cursor.deserialize_current()?;
+            let dt = doc.get_datetime("timestamp").map_err(|e| DatabaseError::Serialization(e.to_string()))?;
+            let timestamp = Timestamp::from_millisecond(dt.timestamp_millis()).map_err(|e| DatabaseError::Serialization(e.to_string()))?;
+
+            let Some(values_bson) = doc.remove("values") else {
+                continue;
+            };
+            let json = values_bson.into_relaxed_extjson();
+            let Some(values_obj) = json.as_object() else {
+                continue;
+            };
+
+            for (prop_name, raw_val) in values_obj {
+                if let Some(filter) = properties
+                    && !filter.contains(prop_name)
+                {
+                    continue;
+                }
+                let Some(prop_def) = prop_defs.get(prop_name.as_str()) else {
+                    continue;
+                };
+                let value = value_from_json(raw_val, prop_def).map_err(|e| DatabaseError::Serialization(format!("Invalid historical value for property '{prop_name}': {e}")))?;
+                history.entry(prop_name.clone()).or_default().push(TimedValue { value, timestamp });
+            }
+        }
+
+        Ok(history)
     }
 
     async fn add_class_to_object(&self, object_id: &str, class_name: &str) -> Result<(), DatabaseError> {

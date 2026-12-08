@@ -17,10 +17,10 @@
 //! ```no_run
 //! use coco::{
 //!     db::{Database, DatabaseError},
-//!     model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue},
+//!     model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue},
 //! };
 //! use jiff::Timestamp;
-//! use std::collections::HashMap;
+//! use std::collections::{HashMap, HashSet};
 //!
 //! #[derive(Clone)]
 //! struct MyDb;
@@ -47,6 +47,17 @@
 //!     ) -> Result<Vec<CoCoObject>, DatabaseError> {
 //!         Ok(Vec::new())
 //!     }
+//!     async fn get_values_history(
+//!         &self,
+//!         _object_id: &str,
+//!         _object_classes: &HashSet<String>,
+//!         _classes: &HashMap<String, CoCoClass>,
+//!         _from: Timestamp,
+//!         _to: Timestamp,
+//!         _properties: Option<&HashSet<String>>,
+//!     ) -> Result<HashMap<String, Vec<TimedValue>>, DatabaseError> {
+//!         Ok(HashMap::new())
+//!     }
 //!     async fn add_class_to_object(
 //!         &self,
 //!         _object_id: &str,
@@ -72,9 +83,12 @@
 //! }
 //! ```
 
-use crate::model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue};
+use crate::model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue};
 use jiff::Timestamp;
-use std::{collections::HashMap, error, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    error, fmt,
+};
 
 /// MongoDB-backed [`Database`] implementation.
 #[cfg(feature = "mongodb")]
@@ -117,6 +131,14 @@ pub trait Database: Clone + Send + Sync + 'static {
     /// (such as JSON or BSON) can reconstruct strongly typed [`CoCoValue`]s
     /// against each object's class hierarchy.
     fn get_objects(&self, classes: &HashMap<String, CoCoClass>) -> impl Future<Output = Result<Vec<CoCoObject>, DatabaseError>> + Send;
+
+    /// Queries historical dynamic property values for `object_id` within the
+    /// inclusive time range `[from, to]`, ordered chronologically per property.
+    ///
+    /// When `properties` is `Some`, only the specified property names are
+    /// returned. The `object_classes` and `classes` parameters provide the
+    /// schema needed to decode untagged stored values into [`CoCoValue`]s.
+    fn get_values_history(&self, object_id: &str, object_classes: &HashSet<String>, classes: &HashMap<String, CoCoClass>, from: Timestamp, to: Timestamp, properties: Option<&HashSet<String>>) -> impl Future<Output = Result<HashMap<String, Vec<TimedValue>>, DatabaseError>> + Send;
 
     /// Appends `class_name` to the persisted class set of `object_id`.
     ///

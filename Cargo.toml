@@ -1,6 +1,6 @@
 [package]
 name = "coco-reasoner"
-version = "0.3.2"
+version = "0.3.3"
 authors = ["Riccardo De Benedictis"]
 edition = "2024"
 rust-version = "1.88"
@@ -10,6 +10,7 @@ repository = "https://github.com/pstlab/CoCo"
 license = "MIT"
 keywords = ["ai", "clips", "reasoner", "rule-engine", "knowledge-base"]
 categories = ["science", "algorithms"]
+exclude = ["clients/"]
 
 [lib]
 name = "coco"
