@@ -1,3 +1,75 @@
+//! Core domain types and schema-driven JSON validation for CoCo.
+//!
+//! This module defines the data model shared by the CLIPS knowledge base, the
+//! persistence layer, external modules, and the HTTP/WebSocket API:
+//!
+//! - [`CoCoClass`] describes an entity type with optional multiple inheritance
+//!   (`parents`), [`static_properties`](CoCoClass::static_properties) (slowly
+//!   changing metadata), and [`dynamic_properties`](CoCoClass::dynamic_properties)
+//!   (time-stamped observations/readings).
+//! - [`CoCoProperty`] and [`CoCoPropertyKind`] specify property types, default
+//!   values, numeric bounds, symbol enumerations, and object-reference targets.
+//! - [`CoCoObject`] represents an entity instance belonging to one or more
+//!   classes, holding its static [`CoCoValue`]s and dynamic [`TimedValue`]s.
+//! - [`CoCoRule`] wraps a named CLIPS rule definition.
+//! - [`object_from_json`], [`values_from_json`], and [`value_from_json`] parse
+//!   and validate untrusted JSON payloads against the resolved class hierarchy.
+//!
+//! # Example
+//!
+//! ```
+//! use coco::model::{CoCoClass, CoCoProperty, CoCoPropertyKind, CoCoValue, object_from_json};
+//! use serde_json::json;
+//! use std::collections::HashMap;
+//!
+//! let sensor_class = CoCoClass {
+//!     name: "Sensor".to_owned(),
+//!     description: Some("Generic environmental sensor".to_owned()),
+//!     parents: None,
+//!     static_properties: Some(HashMap::from([(
+//!         "location".to_owned(),
+//!         CoCoProperty {
+//!             description: None,
+//!             kind: CoCoPropertyKind::String { default: None },
+//!         },
+//!     )])),
+//!     dynamic_properties: Some(HashMap::from([(
+//!         "temperature".to_owned(),
+//!         CoCoProperty {
+//!             description: None,
+//!             kind: CoCoPropertyKind::Float {
+//!                 default: None,
+//!                 min: Some(-50.0),
+//!                 max: Some(150.0),
+//!             },
+//!         },
+//!     )])),
+//! };
+//!
+//! let registry = HashMap::from([(sensor_class.name.clone(), sensor_class)]);
+//! let obj = object_from_json(
+//!     &json!({
+//!         "id": "sensor_1",
+//!         "classes": ["Sensor"],
+//!         "properties": { "location": "lab" },
+//!         "values": {
+//!             "temperature": {
+//!                 "value": 22.5,
+//!                 "timestamp": "2026-01-01T12:00:00Z"
+//!             }
+//!         }
+//!     }),
+//!     &registry,
+//! )?;
+//!
+//! assert_eq!(obj.id.as_deref(), Some("sensor_1"));
+//! assert_eq!(
+//!     obj.properties.as_ref().and_then(|p| p.get("location")),
+//!     Some(&CoCoValue::String("lab".to_owned()))
+//! );
+//! # Ok::<(), coco::CoCoError>(())
+//! ```
+
 use crate::CoCoError;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -7,30 +79,80 @@ use std::{
     fmt,
 };
 
+/// Schema definition for a class of entities in the CoCo knowledge base.
+///
+/// Classes support multiple inheritance through [`parents`](Self::parents).
+/// Properties are split into static attributes (stored directly on the object)
+/// and dynamic attributes (recorded as time-stamped observations).
+///
+/// # JSON Representation
+///
+/// ```json
+/// {
+///   "name": "TemperatureSensor",
+///   "description": "Ambient temperature probe",
+///   "parents": ["Sensor"],
+///   "static_properties": {
+///     "unit": { "type": "symbol", "default": "C", "allowed_values": ["C", "F", "K"] }
+///   },
+///   "dynamic_properties": {
+///     "temperature": { "type": "float", "min": -50.0, "max": 150.0 }
+///   }
+/// }
+/// ```
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct CoCoClass {
+    /// Unique class name (also used as the CLIPS template/class identifier).
     pub name: String,
+    /// Optional human-readable description of the class.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional set of parent class names from which properties are inherited.
     pub parents: Option<HashSet<String>>,
+    /// Static properties declared directly on this class.
     pub static_properties: Option<HashMap<String, CoCoProperty>>,
+    /// Dynamic (time-stamped) properties declared directly on this class.
     pub dynamic_properties: Option<HashMap<String, CoCoProperty>>,
 }
 
+/// An entity instance belonging to one or more [`CoCoClass`]es.
+///
+/// Because [`CoCoValue`] deserialization requires knowing the target class
+/// schema, `CoCoObject` does not implement [`Deserialize`] directly; use
+/// [`object_from_json`] (or [`crate::CoCo::parse_object`]) to parse JSON
+/// payloads safely.
+///
+/// # Serialization Note
+///
+/// Serializing a `CoCoObject` requires [`id`](Self::id) to be `Some(...)`;
+/// attempting to serialize an object whose `id` is `None` returns a
+/// serialization error.
 #[derive(Clone, Serialize, Debug)]
 pub struct CoCoObject {
+    /// Unique object identifier.
+    ///
+    /// May be `None` prior to insertion when the database backend is expected
+    /// to generate an identifier automatically.
     #[serde(serialize_with = "serialize_id")]
     pub id: Option<String>,
+    /// Set of class names this object directly belongs to (must be non-empty).
     pub classes: HashSet<String>,
+    /// Current static property values keyed by property name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub properties: Option<HashMap<String, CoCoValue>>,
+    /// Latest dynamic (time-stamped) property values keyed by property name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub values: Option<HashMap<String, TimedValue>>,
 }
 
+/// A named CLIPS rule stored in the knowledge base and database.
+///
+/// [`fmt::Display`] formats the rule as its raw CLIPS [`content`](Self::content).
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct CoCoRule {
+    /// Unique rule name.
     pub name: String,
+    /// Raw CLIPS `defrule` source definition.
     pub content: String,
 }
 
@@ -40,90 +162,138 @@ impl fmt::Display for CoCoRule {
     }
 }
 
+/// Declaration of a single static or dynamic property on a [`CoCoClass`].
+///
+/// The [`kind`](Self::kind) field is flattened during JSON serialization so
+/// `"type"` and its type-specific constraints sit alongside `"description"`.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct CoCoProperty {
+    /// Optional human-readable description of the property.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Value type, optional default, and validation constraints.
     #[serde(flatten)]
     pub kind: CoCoPropertyKind,
 }
 
+/// Type descriptor and validation constraints for a [`CoCoProperty`].
+///
+/// Serializes as an internally tagged JSON object with `"type"` in kebab-case
+/// (e.g., `"bool"`, `"int"`, `"float-array"`, `"object"`).
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum CoCoPropertyKind {
+    /// Boolean scalar value.
     Bool {
+        /// Optional default value used when initializing an object.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<bool>,
     },
+    /// 64-bit signed integer with optional inclusive bounds.
     Int {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<i64>,
+        /// Optional inclusive lower bound.
         #[serde(skip_serializing_if = "Option::is_none")]
         min: Option<i64>,
+        /// Optional inclusive upper bound.
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<i64>,
     },
+    /// 64-bit floating-point number with optional inclusive bounds.
     Float {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<f64>,
+        /// Optional inclusive lower bound.
         #[serde(skip_serializing_if = "Option::is_none")]
         min: Option<f64>,
+        /// Optional inclusive upper bound.
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
     },
+    /// Arbitrary UTF-8 string.
     String {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<String>,
     },
+    /// CLIPS symbolic identifier, optionally restricted to an enumerated set.
     Symbol {
+        /// Optional default symbol.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<String>,
+        /// Optional whitelist of permitted symbol names.
         #[serde(skip_serializing_if = "Option::is_none")]
         allowed_values: Option<HashSet<String>>,
     },
+    /// Reference to another [`CoCoObject`] by its ID.
     Object {
+        /// Optional default referenced object ID.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<String>,
+        /// Expected class name(s) of the referenced object.
         classes: Vec<String>,
     },
+    /// Array of boolean values.
     BoolArray {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<bool>>,
     },
+    /// Array of 64-bit integers with optional per-element inclusive bounds.
     IntArray {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<i64>>,
+        /// Optional inclusive lower bound applied to each element.
         #[serde(skip_serializing_if = "Option::is_none")]
         min: Option<i64>,
+        /// Optional inclusive upper bound applied to each element.
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<i64>,
     },
+    /// Array of 64-bit floating-point numbers with optional per-element inclusive bounds.
     FloatArray {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<f64>>,
+        /// Optional inclusive lower bound applied to each element.
         #[serde(skip_serializing_if = "Option::is_none")]
         min: Option<f64>,
+        /// Optional inclusive upper bound applied to each element.
         #[serde(skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
     },
+    /// Array of UTF-8 strings.
     StringArray {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<String>>,
     },
+    /// Array of CLIPS symbols, optionally restricted to an enumerated set.
     SymbolArray {
+        /// Optional default value.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<String>>,
+        /// Optional whitelist of permitted symbol names applied to each element.
         #[serde(skip_serializing_if = "Option::is_none")]
         allowed_values: Option<HashSet<String>>,
     },
+    /// Array of references to other [`CoCoObject`]s by their IDs.
     ObjectArray {
+        /// Optional default list of referenced object IDs.
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<Vec<String>>,
+        /// Expected class name(s) of the referenced objects.
         classes: Vec<String>,
     },
 }
 
 impl CoCoPropertyKind {
+    /// Returns the configured default value as a [`CoCoValue`], or
+    /// [`CoCoValue::Null`] if no default was specified.
     pub fn default_value(&self) -> CoCoValue {
         match &self {
             CoCoPropertyKind::Bool { default, .. } => default.map_or(CoCoValue::Null, CoCoValue::Bool),
@@ -142,30 +312,54 @@ impl CoCoPropertyKind {
     }
 }
 
+/// Typed runtime value stored for a static or dynamic property on a [`CoCoObject`].
+///
+/// Serializes untagged into its native JSON representation (for example,
+/// `Symbol("on")` and `Object("sensor_1")` both serialize as JSON strings).
+/// Use [`value_from_json`] to reconstruct a typed `CoCoValue` from JSON given a
+/// [`CoCoProperty`] schema.
 #[derive(Clone, Serialize, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum CoCoValue {
+    /// Absent or unset value.
     Null,
+    /// Boolean scalar.
     Bool(bool),
+    /// 64-bit signed integer scalar.
     Int(i64),
+    /// 64-bit floating-point scalar.
     Float(f64),
+    /// UTF-8 string scalar.
     String(String),
+    /// CLIPS symbol scalar.
     Symbol(String),
+    /// Reference to another [`CoCoObject`] ID.
     Object(String),
+    /// Array of booleans.
     BoolArray(Vec<bool>),
+    /// Array of 64-bit signed integers.
     IntArray(Vec<i64>),
+    /// Array of 64-bit floating-point numbers.
     FloatArray(Vec<f64>),
+    /// Array of UTF-8 strings.
     StringArray(Vec<String>),
+    /// Array of CLIPS symbols.
     SymbolArray(Vec<String>),
+    /// Array of referenced [`CoCoObject`] IDs.
     ObjectArray(Vec<String>),
 }
 
+/// A dynamic property [`CoCoValue`] paired with the [`Timestamp`] at which it
+/// was recorded.
 #[derive(Clone, Serialize, Debug, PartialEq)]
 pub struct TimedValue {
+    /// Recorded property value.
     pub value: CoCoValue,
+    /// Timestamp associated with the observation (serialized as RFC 3339).
     pub timestamp: Timestamp,
 }
 
+/// Serializes `CoCoObject::id`, failing if the object has not yet been assigned an ID.
 fn serialize_id<S>(id: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
@@ -176,6 +370,26 @@ where
     }
 }
 
+/// Parses and validates a [`CoCoObject`] from a JSON value against the known
+/// `classes` registry.
+///
+/// # Expected JSON Shape
+///
+/// - `id` *(optional string or null)*: object identifier; must be non-empty and
+///   contain no whitespace if present.
+/// - `classes` *(required non-empty array of strings)*: class names that exist
+///   in `classes`.
+/// - `properties` *(optional object or null)*: map of static property names
+///   declared on the resolved class hierarchy to JSON values.
+/// - `values` *(optional object or null)*: map of dynamic property names to
+///   `{"value": <json>, "timestamp": "<RFC 3339>"}` objects.
+///
+/// # Errors
+///
+/// Returns [`CoCoError::JsonParse`] if the JSON structure, types, or RFC 3339
+/// timestamps are malformed, or [`CoCoError::InvalidValue`] if `id` is blank or
+/// contains whitespace, `classes` is empty or references an unknown class, or
+/// an unknown/out-of-bounds property is encountered.
 pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -> Result<CoCoObject, CoCoError> {
     let id = match raw.get("id") {
         None | Some(JsonValue::Null) => None,
@@ -247,6 +461,18 @@ pub fn object_from_json(raw: &JsonValue, classes: &HashMap<String, CoCoClass>) -
     Ok(CoCoObject { id, classes: classes_set, properties, values })
 }
 
+/// Parses a JSON object mapping property names to values against an object's
+/// class hierarchy.
+///
+/// Each key is resolved against both static and dynamic properties declared on
+/// `object_classes` and their ancestor classes in `classes`, and validated via
+/// [`value_from_json`].
+///
+/// # Errors
+///
+/// Returns [`CoCoError::JsonParse`] if `raw` is not a JSON object or any entry
+/// fails type/constraint validation, or [`CoCoError::InvalidValue`] if a class
+/// or property name does not exist in the hierarchy.
 pub fn values_from_json(raw: &JsonValue, object_classes: &HashSet<String>, classes: &HashMap<String, CoCoClass>) -> Result<HashMap<String, CoCoValue>, CoCoError> {
     let obj = raw.as_object().ok_or_else(|| CoCoError::JsonParse(format!("Expected JSON object for values, got: {raw}")))?;
     let hierarchy = resolve_hierarchy(object_classes, classes)?;
@@ -260,6 +486,8 @@ pub fn values_from_json(raw: &JsonValue, object_classes: &HashSet<String>, class
     Ok(map)
 }
 
+/// Traverses the class inheritance graph breadth-first starting from `classes`,
+/// returning each reachable [`CoCoClass`] once (children before ancestors).
 pub(super) fn resolve_hierarchy<'a>(classes: &HashSet<String>, registry: &'a HashMap<String, CoCoClass>) -> Result<Vec<&'a CoCoClass>, CoCoError> {
     let mut result = Vec::new();
     let mut visited = HashSet::new();
@@ -279,7 +507,18 @@ pub(super) fn resolve_hierarchy<'a>(classes: &HashSet<String>, registry: &'a Has
     Ok(result)
 }
 
-// Function to convert a JSON value to a CoCoValue based on the provided CoCoProperty
+/// Converts a single JSON value into a [`CoCoValue`] according to `property`
+/// and validates any type-specific constraints (numeric `min`/`max` bounds or
+/// `allowed_values` symbol sets).
+///
+/// JSON `null` always converts to [`CoCoValue::Null`] regardless of the
+/// property kind.
+///
+/// # Errors
+///
+/// Returns [`CoCoError::JsonParse`] if `raw` does not match the JSON type
+/// expected by `property.kind`, or [`CoCoError::InvalidValue`] if a numeric
+/// bound or symbol whitelist constraint is violated.
 pub fn value_from_json(raw: &JsonValue, property: &CoCoProperty) -> Result<CoCoValue, CoCoError> {
     if raw.is_null() {
         return Ok(CoCoValue::Null);
@@ -330,7 +569,7 @@ pub fn value_from_json(raw: &JsonValue, property: &CoCoProperty) -> Result<CoCoV
     }
 }
 
-// Helper function to validate a value against optional min and max constraints
+/// Validates that `val` falls within the optional inclusive `[min, max]` bounds.
 fn validate_range<T: PartialOrd + fmt::Display>(val: T, min: Option<T>, max: Option<T>) -> Result<(), CoCoError> {
     if let Some(min) = min
         && val < min
@@ -345,7 +584,7 @@ fn validate_range<T: PartialOrd + fmt::Display>(val: T, min: Option<T>, max: Opt
     Ok(())
 }
 
-// Helper function to validate a symbol against an optional set of allowed values
+/// Validates that `val` belongs to `allowed` when a symbol whitelist is configured.
 fn validate_symbol(val: &str, allowed: Option<&HashSet<String>>) -> Result<(), CoCoError> {
     if let Some(allowed) = allowed
         && !allowed.contains(val)
@@ -375,6 +614,7 @@ impl fmt::Display for CoCoValue {
     }
 }
 
+/// Formats a slice as a bracketed, comma-separated list, optionally quoting string elements.
 fn fmt_array<T: fmt::Display + fmt::Debug>(f: &mut fmt::Formatter<'_>, arr: &[T], quoted: bool) -> fmt::Result {
     write!(f, "[")?;
     for (i, item) in arr.iter().enumerate() {

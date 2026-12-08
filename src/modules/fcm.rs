@@ -51,7 +51,7 @@
 //!     server::CoCoServer,
 //! };
 //!
-//! async fn attach_fcm<D: Database, FcmTokenStore S:>(
+//! async fn attach_fcm<D: Database, S: FcmTokenStore>(
 //!     coco: CoCo<D>,
 //!     server: CoCoServer,
 //!     store: S,

@@ -1,3 +1,81 @@
+//! Embedded CLIPS knowledge-base actor for [`crate::CoCo`].
+//!
+//! Because a CLIPS [`Environment`] is neither [`Send`] nor [`Sync`],
+//! [`KnowledgeBase`] isolates it on a dedicated blocking Tokio thread spawned by
+//! [`KnowledgeBase::new`]. Callers interact with the actor through cheap,
+//! cloneable handles backed by an asynchronous command channel, while state
+//! mutations triggered inside CLIPS are emitted on a separate
+//! [`KnowledgeBaseEvent`] channel so the persistence layer and external
+//! subscribers stay synchronized.
+//!
+//! # CLIPS Fact Mapping
+//!
+//! Each [`CoCoClass`] and its properties are compiled into CLIPS `deftemplate`
+//! definitions:
+//!
+//! - **Class membership:** `(deftemplate <Class> (slot id (type SYMBOL)))`
+//! - **Static property:** `(deftemplate <Class>_<prop> (slot id (type SYMBOL)) (slot|multislot value ...))`
+//! - **Dynamic property:** `(deftemplate <Class>_<prop> (slot id (type SYMBOL)) (slot|multislot value ...) (slot time (type INTEGER)))`
+//!
+//! Timestamps on dynamic facts are stored as Unix epoch milliseconds. Scalar
+//! [`CoCoValue::Null`] values map to the CLIPS symbol `nil`, array nulls map to
+//! empty multifields, and booleans map to `TRUE` / `FALSE`. Asserting an object
+//! or attaching a new class automatically asserts facts for every ancestor in
+//! the resolved class hierarchy.
+//!
+//! # Automatic Rule Execution & Built-in `set-values` UDF
+//!
+//! Operations that modify facts or add rules ([`KnowledgeBase::create_rule`],
+//! [`KnowledgeBase::create_object`], [`KnowledgeBase::add_class_to_object`],
+//! [`KnowledgeBase::set_values`], and [`KnowledgeBase::set_values_from_json`])
+//! run the CLIPS agenda to completion (`env.run(-1)`).
+//!
+//! A built-in `set-values` user-defined function is registered automatically so
+//! rules can mutate properties while keeping Rust state and
+//! [`KnowledgeBaseEvent`] notifications in sync:
+//!
+//! ```text
+//! (set-values <object-id> [<timestamp-ms>] <prop1> <val1> [<prop2> <val2> ...])
+//! ```
+//!
+//! ```clips
+//! (defrule trigger-cooling
+//!     (Sensor_temperature (id ?id) (value ?t&:(> ?t 28.0)))
+//!     =>
+//!     (set-values ?id cooling TRUE))
+//! ```
+//!
+//! # Example
+//!
+//! ```no_run
+//! use coco::{
+//!     kb::{KnowledgeBase, KnowledgeBaseError},
+//!     model::{CoCoClass, CoCoProperty, CoCoPropertyKind},
+//! };
+//! use std::collections::HashMap;
+//!
+//! async fn setup_kb() -> Result<(), KnowledgeBaseError> {
+//!     let (kb, _events) = KnowledgeBase::new();
+//!
+//!     kb.create_class(CoCoClass {
+//!         name: "Sensor".to_owned(),
+//!         description: None,
+//!         parents: None,
+//!         static_properties: None,
+//!         dynamic_properties: Some(HashMap::from([(
+//!             "temperature".to_owned(),
+//!             CoCoProperty {
+//!                 description: None,
+//!                 kind: CoCoPropertyKind::Float { default: None, min: None, max: None },
+//!             },
+//!         )])),
+//!     })
+//!     .await?;
+//!
+//!     Ok(())
+//! }
+//! ```
+
 use crate::CoCoError;
 use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoRule, CoCoValue, TimedValue, object_from_json, resolve_hierarchy, values_from_json};
 use clips::{ClipsError, ClipsValue, Env, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type, UDFContext, UdfEnv};
@@ -12,13 +90,14 @@ use tracing::{error, info};
 
 type UdfCallback = Box<dyn Fn(&mut UdfEnv, &mut UDFContext) -> ClipsValue + Send + 'static>;
 
+/// Internal mutable state owned exclusively by the CLIPS actor thread.
 struct State {
-    classes: HashMap<String, CoCoClass>,  // class name -> class definition
-    rules: HashMap<String, CoCoRule>,     // rule name -> rule definition
-    objects: HashMap<String, CoCoObject>, // object id -> object definition
+    classes: HashMap<String, CoCoClass>,
+    rules: HashMap<String, CoCoRule>,
+    objects: HashMap<String, CoCoObject>,
 
-    instance_facts: HashMap<String, HashMap<String, Fact>>,  // class name -> object id -> fact
-    property_facts: HashMap<(String, String, String), Fact>, // class name -> object id -> property name -> fact
+    instance_facts: HashMap<String, HashMap<String, Fact>>,
+    property_facts: HashMap<(String, String, String), Fact>,
 
     event_tx: mpsc::UnboundedSender<KnowledgeBaseEvent>,
 }
@@ -195,12 +274,28 @@ impl State {
     }
 }
 
+/// Asynchronous handle to the embedded CLIPS knowledge-base actor.
+///
+/// Cloning `KnowledgeBase` duplicates the underlying command sender without
+/// duplicating the CLIPS environment. When all handles are dropped, the actor
+/// thread exits cleanly.
 #[derive(Clone)]
 pub struct KnowledgeBase {
     command_tx: mpsc::UnboundedSender<KnowledgeBaseCommand>,
 }
 
 impl KnowledgeBase {
+    /// Spawns a new CLIPS knowledge-base actor on Tokio's blocking thread pool.
+    ///
+    /// Returns the [`KnowledgeBase`] handle together with an unbounded receiver
+    /// of [`KnowledgeBaseEvent`]s emitted whenever classes, properties, or
+    /// dynamic values are updated (including mutations initiated by CLIPS rules
+    /// via the built-in `set-values` UDF).
+    ///
+    /// # Panics
+    ///
+    /// Panics if called outside an active Tokio runtime, or if initializing the
+    /// CLIPS [`Environment`] or registering the built-in `set-values` UDF fails.
     pub fn new() -> (Self, mpsc::UnboundedReceiver<KnowledgeBaseEvent>) {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
@@ -379,66 +474,176 @@ impl KnowledgeBase {
         self.ask(make_cmd).await?
     }
 
+    /// Registers a [`CoCoClass`] and builds its CLIPS `deftemplate` definitions
+    /// for the class itself and all declared static and dynamic properties.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ClassAlreadyExists`] if a class with the
+    /// same name is already defined, or [`KnowledgeBaseError::ClipsError`] if
+    /// CLIPS rejects any generated template.
     pub async fn create_class(&self, class: CoCoClass) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::CreateClass(class, reply)).await
     }
 
+    /// Returns all [`CoCoClass`] definitions currently loaded in the knowledge base.
     pub async fn get_classes(&self) -> Result<Vec<CoCoClass>, KnowledgeBaseError> {
         self.ask(KnowledgeBaseCommand::GetClasses).await
     }
 
+    /// Retrieves a single [`CoCoClass`] by `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ClassNotFound`] if `name` is unknown.
     pub async fn get_class(&self, name: String) -> Result<CoCoClass, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::GetClass(name, reply)).await
     }
 
+    /// Compiles a CLIPS [`CoCoRule`] into the environment and runs the agenda
+    /// to completion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::RuleAlreadyExists`] if a rule with the
+    /// same name is already registered, or [`KnowledgeBaseError::ClipsError`]
+    /// if CLIPS fails to parse or compile `rule.content`.
     pub async fn create_rule(&self, rule: CoCoRule) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::CreateRule(rule, reply)).await
     }
 
+    /// Returns all [`CoCoRule`] definitions currently loaded in the knowledge base.
     pub async fn get_rules(&self) -> Result<Vec<CoCoRule>, KnowledgeBaseError> {
         self.ask(KnowledgeBaseCommand::GetRules).await
     }
 
+    /// Retrieves a single [`CoCoRule`] by `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::RuleNotFound`] if `name` is unknown.
     pub async fn get_rule(&self, name: String) -> Result<CoCoRule, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::GetRule(name, reply)).await
     }
 
+    /// Parses and validates a raw JSON object payload against the classes
+    /// currently registered in the knowledge base without asserting any facts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::JsonParse`] or [`CoCoError::InvalidValue`] if the
+    /// payload is malformed or violates the class schema, or
+    /// [`CoCoError::KnowledgeBase`] if the actor channel is closed.
     pub async fn parse_object(&self, raw: Value) -> Result<CoCoObject, CoCoError> {
         self.ask(|reply| KnowledgeBaseCommand::ParseObject(raw, reply)).await?
     }
 
+    /// Asserts facts for `object` (and all ancestor classes in its hierarchy),
+    /// fills any missing properties with their configured defaults, runs the
+    /// CLIPS agenda, and returns the materialized [`CoCoObject`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::InvalidInput`] if `object.id` is missing
+    /// or empty, `object.classes` is empty, or an unknown class is referenced;
+    /// [`KnowledgeBaseError::ObjectAlreadyExists`] if the ID is already in use;
+    /// or [`KnowledgeBaseError::ClipsError`] if asserting facts fails.
     pub async fn create_object(&self, object: CoCoObject) -> Result<CoCoObject, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::CreateObject(object, reply)).await
     }
 
+    /// Returns all [`CoCoObject`] instances currently tracked by the knowledge base.
     pub async fn get_objects(&self) -> Result<Vec<CoCoObject>, KnowledgeBaseError> {
         self.ask(KnowledgeBaseCommand::GetObjects).await
     }
 
+    /// Retrieves a single [`CoCoObject`] by `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ObjectNotFound`] if `id` does not exist.
     pub async fn get_object(&self, id: String) -> Result<CoCoObject, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::GetObject(id, reply)).await
     }
 
+    /// Returns all objects belonging to at least one class in `class_names`
+    /// (including objects inheriting from those classes).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ClassNotFound`] if any entry in
+    /// `class_names` is not defined.
     pub async fn get_objects_by_classes(&self, class_names: Vec<String>) -> Result<Vec<CoCoObject>, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::GetObjectsByClasses(class_names, reply)).await
     }
 
+    /// Checks whether `object_id` is an instance of at least one class in
+    /// `classes` (taking class inheritance into account).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ObjectNotFound`] if `object_id` does not
+    /// exist.
     pub async fn object_has_any_class(&self, object_id: String, classes: Vec<String>) -> Result<bool, KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::ObjectHasAnyClass(object_id, classes, reply)).await
     }
 
+    /// Dynamically attaches `class_name` (and any missing ancestor classes) to
+    /// `object_id`, emits [`KnowledgeBaseEvent::AddedClass`], and runs the
+    /// CLIPS agenda.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ObjectNotFound`] if `object_id` does not
+    /// exist, [`KnowledgeBaseError::ClassNotFound`] if `class_name` is unknown,
+    /// or [`KnowledgeBaseError::InvalidInput`] if the object already directly
+    /// belongs to `class_name`.
     pub async fn add_class_to_object(&self, object_id: String, class_name: String) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::AddClassToObject(object_id, class_name, reply)).await
     }
 
+    /// Updates static properties and/or dynamic values on `object_id`, emits
+    /// [`KnowledgeBaseEvent::UpdatedProperties`] and/or
+    /// [`KnowledgeBaseEvent::UpdatedValues`], and runs the CLIPS agenda.
+    ///
+    /// When `timestamp` is `None`, [`Timestamp::now`] is used for dynamic
+    /// values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ObjectNotFound`] if `object_id` does not
+    /// exist, [`KnowledgeBaseError::InvalidInput`] on a property/value type
+    /// mismatch, or [`KnowledgeBaseError::ClipsError`] if modifying a CLIPS
+    /// fact fails.
     pub async fn set_values(&self, object_id: String, properties: HashMap<String, CoCoValue>, timestamp: Option<Timestamp>) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::SetValues(object_id, properties, timestamp, reply)).await
     }
 
+    /// Parses a JSON object of property updates against `object_id`'s class
+    /// hierarchy, applies them via [`KnowledgeBase::set_values`], and runs the
+    /// CLIPS agenda.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::JsonParse`] or [`CoCoError::InvalidValue`] if the
+    /// JSON payload is invalid for the object's schema, or
+    /// [`CoCoError::KnowledgeBase`] if the object does not exist or CLIPS
+    /// rejects the update.
     pub async fn set_values_from_json(&self, object_id: String, raw: Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
         self.ask(|reply| KnowledgeBaseCommand::SetValuesFromJson(object_id, raw, timestamp, reply)).await?
     }
 
+    /// Registers a custom CLIPS user-defined function (UDF) on the actor's
+    /// [`Environment`].
+    ///
+    /// The `callback` runs synchronously on the CLIPS actor thread whenever a
+    /// rule invokes `name`; avoid blocking operations inside it and offload
+    /// async I/O to a captured Tokio runtime handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ClipsError`] if CLIPS rejects the UDF
+    /// signature or name.
     pub async fn add_udf<F>(&self, name: impl Into<String>, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: F) -> Result<(), KnowledgeBaseError>
     where
         F: Fn(&mut UdfEnv, &mut UDFContext) -> ClipsValue + Send + 'static,
@@ -456,6 +661,8 @@ impl KnowledgeBase {
     }
 }
 
+/// Asserts the instance fact and all static/dynamic property facts for `class`
+/// on `object_id` if not already asserted, populating default values on `object`.
 fn assert_class_facts(env: &mut impl Env, instance_facts: &mut HashMap<String, HashMap<String, Fact>>, property_facts: &mut HashMap<(String, String, String), Fact>, class: &CoCoClass, object_id: &str, object: &mut CoCoObject, now: Timestamp) -> Result<(), KnowledgeBaseError> {
     if instance_facts.get(&class.name).is_some_and(|m| m.contains_key(object_id)) {
         return Ok(());
@@ -495,10 +702,12 @@ fn assert_class_facts(env: &mut impl Env, instance_facts: &mut HashMap<String, H
     Ok(())
 }
 
+/// Generates the CLIPS `deftemplate` string for a class membership fact.
 fn class_deftemplate(class: &CoCoClass) -> String {
     format!("(deftemplate {} (slot id (type SYMBOL)))", class.name)
 }
 
+/// Generates the CLIPS `deftemplate` string for a static or dynamic property fact.
 fn prop_deftemplate(class: &CoCoClass, name: &str, property: &CoCoProperty, is_static: bool) -> String {
     let mut def = format!("(deftemplate {}_{} (slot id (type SYMBOL))", class.name, name);
 
@@ -669,11 +878,13 @@ fn write_float_range(def: &mut String, min: Option<f64>, max: Option<f64>) {
     }
 }
 
+/// Formats an `f64` ensuring a decimal point so CLIPS parses it as a `FLOAT` rather than an `INTEGER`.
 fn fmt_float(v: f64) -> String {
     let s = v.to_string();
     if s.contains('.') { s } else { format!("{}.0", s) }
 }
 
+/// Populates the `value` (and optional `time`) slots on a [`FactBuilder`] or [`FactModifier`].
 fn set_prop<S: SlotSetter>(mut setter: S, prop_kind: &CoCoPropertyKind, value: &CoCoValue, time: Option<Timestamp>) -> Result<S, KnowledgeBaseError> {
     setter = match (prop_kind, value) {
         (CoCoPropertyKind::Bool { .. }, CoCoValue::Bool(b)) => setter.put_symbol("value", if *b { "TRUE" } else { "FALSE" })?,
@@ -724,6 +935,7 @@ fn set_prop<S: SlotSetter>(mut setter: S, prop_kind: &CoCoPropertyKind, value: &
     Ok(setter)
 }
 
+/// Internal abstraction unifying slot assignment across [`FactBuilder`] and [`FactModifier`].
 trait SlotSetter: Sized {
     fn put_int(self, slot: &str, value: i64) -> Result<Self, ClipsError>;
     fn put_float(self, slot: &str, value: f64) -> Result<Self, ClipsError>;
@@ -775,6 +987,8 @@ impl SlotSetter for FactModifier<'_> {
     }
 }
 
+/// Converts a [`ClipsValue`] passed from a CLIPS UDF into a typed [`CoCoValue`]
+/// according to the target [`CoCoPropertyKind`].
 fn clips_to_coco(kind: &CoCoPropertyKind, val: &ClipsValue) -> Result<CoCoValue, KnowledgeBaseError> {
     let mismatch = || KnowledgeBaseError::InvalidInput(format!("Type mismatch: expected {:?}, got {:?}", kind, val));
 
@@ -848,16 +1062,26 @@ fn clips_to_coco(kind: &CoCoPropertyKind, val: &ClipsValue) -> Result<CoCoValue,
     }
 }
 
+/// Errors returned by [`KnowledgeBase`] operations.
 #[derive(Debug)]
 pub enum KnowledgeBaseError {
+    /// Attempted to define a class whose name is already registered.
     ClassAlreadyExists(String),
+    /// Referenced a class name that does not exist in the knowledge base.
     ClassNotFound(String),
+    /// Attempted to register a rule whose name is already present.
     RuleAlreadyExists(String),
+    /// Referenced a rule name that does not exist in the knowledge base.
     RuleNotFound(String),
+    /// Attempted to create an object whose ID is already in use.
     ObjectAlreadyExists(String),
+    /// Referenced an object ID that does not exist in the knowledge base.
     ObjectNotFound(String),
+    /// A caller supplied invalid input (e.g., empty ID, duplicate class assignment, or type mismatch).
     InvalidInput(String),
+    /// An underlying CLIPS engine error occurred.
     ClipsError(ClipsError),
+    /// The background CLIPS actor stopped and closed its command channel.
     ChannelClosed,
 }
 
@@ -893,30 +1117,34 @@ impl std::error::Error for KnowledgeBaseError {
 }
 
 enum KnowledgeBaseCommand {
-    CreateClass(CoCoClass, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                                                                  // (class, reply)
-    GetClasses(oneshot::Sender<Vec<CoCoClass>>),                                                                                                                                              // (reply)
-    GetClass(String, oneshot::Sender<Result<CoCoClass, KnowledgeBaseError>>),                                                                                                                 // (class_name, reply)
-    CreateRule(CoCoRule, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                                                                    // (rule, reply)
-    GetRules(oneshot::Sender<Vec<CoCoRule>>),                                                                                                                                                 // (reply)
-    GetRule(String, oneshot::Sender<Result<CoCoRule, KnowledgeBaseError>>),                                                                                                                   // (rule_name, reply)
-    ParseObject(Value, oneshot::Sender<Result<CoCoObject, CoCoError>>),                                                                                                                       // (json, reply)
-    CreateObject(CoCoObject, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                                                                                        // (object, reply)
-    GetObjects(oneshot::Sender<Vec<CoCoObject>>),                                                                                                                                             // (reply)
-    GetObject(String, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                                                                                               // (object_id, reply)
-    GetObjectsByClasses(Vec<String>, oneshot::Sender<Result<Vec<CoCoObject>, KnowledgeBaseError>>),                                                                                           // (class_names, reply)
-    ObjectHasAnyClass(String, Vec<String>, oneshot::Sender<Result<bool, KnowledgeBaseError>>),                                                                                                // (object_id, class_names, reply)
-    AddClassToObject(String, String, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                                                        // (object_id, class_name, reply)
-    SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                        // (object_id, properties, timestamp, reply)
-    SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),                                                                                              // (object_id, json, timestamp, reply)
-    AddUdf { name: String, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: UdfCallback, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> }, // (name, return_types, min_args, max_args, arg_types, callback, reply)
+    CreateClass(CoCoClass, oneshot::Sender<Result<(), KnowledgeBaseError>>),
+    GetClasses(oneshot::Sender<Vec<CoCoClass>>),
+    GetClass(String, oneshot::Sender<Result<CoCoClass, KnowledgeBaseError>>),
+    CreateRule(CoCoRule, oneshot::Sender<Result<(), KnowledgeBaseError>>),
+    GetRules(oneshot::Sender<Vec<CoCoRule>>),
+    GetRule(String, oneshot::Sender<Result<CoCoRule, KnowledgeBaseError>>),
+    ParseObject(Value, oneshot::Sender<Result<CoCoObject, CoCoError>>),
+    CreateObject(CoCoObject, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),
+    GetObjects(oneshot::Sender<Vec<CoCoObject>>),
+    GetObject(String, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),
+    GetObjectsByClasses(Vec<String>, oneshot::Sender<Result<Vec<CoCoObject>, KnowledgeBaseError>>),
+    ObjectHasAnyClass(String, Vec<String>, oneshot::Sender<Result<bool, KnowledgeBaseError>>),
+    AddClassToObject(String, String, oneshot::Sender<Result<(), KnowledgeBaseError>>),
+    SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>),
+    SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),
+    AddUdf { name: String, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: UdfCallback, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> },
 }
 
+/// Asynchronous state-change event emitted by the [`KnowledgeBase`] actor.
+///
+/// Consumed by [`crate::CoCo`] to persist updates to the backing database and
+/// broadcast [`crate::CoCoEvent`] notifications.
 #[derive(Debug)]
 pub enum KnowledgeBaseEvent {
-    // Event indicating a class was added to an object
-    AddedClass(String, String), // (object_id, class_name)
-    // Event indicating properties of an object were updated
-    UpdatedProperties(String, HashMap<String, CoCoValue>), // (object_id, properties)
-    // Event indicating values of an object were updated
-    UpdatedValues(String, HashMap<String, CoCoValue>, Timestamp), // (object_id, value, timestamp)
+    /// A class `(object_id, class_name)` was dynamically attached to an object.
+    AddedClass(String, String),
+    /// Static properties `(object_id, properties)` of an object were updated.
+    UpdatedProperties(String, HashMap<String, CoCoValue>),
+    /// Dynamic values `(object_id, values, timestamp)` of an object were updated.
+    UpdatedValues(String, HashMap<String, CoCoValue>, Timestamp),
 }
