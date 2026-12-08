@@ -84,6 +84,13 @@ impl Role {
         }
     }
 
+    pub fn can_read_all(&self) -> bool {
+        match self {
+            Self::Admin => true,
+            Self::User { grants } => grants.iter().any(|g| matches!(g.scope, Scope::AllObjects)),
+        }
+    }
+
     pub fn can_write_all(&self) -> bool {
         match self {
             Self::Admin => true,

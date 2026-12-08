@@ -19,10 +19,9 @@ name = "coco-server"
 required-features = ["cli"]
 
 [features]
-default = ["mongodb"]
+default = ["mongodb", "cli"]
 mongodb = ["dep:mongodb"]
-server = ["dep:axum", "tokio/net"]
-auth = ["server", "dep:jsonwebtoken", "dep:argon2"]
+server = ["dep:axum", "dep:jsonwebtoken", "dep:argon2", "tokio/net"]
 cli = [
     "mongodb",
     "server",

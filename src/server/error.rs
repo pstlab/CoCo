@@ -9,7 +9,6 @@ use tracing::error;
 
 pub enum ServerError {
     CoCo(CoCoError),
-    #[cfg(feature = "auth")]
     Forbidden,
 }
 
@@ -23,7 +22,6 @@ impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
         match self {
             Self::CoCo(err) => err.into_response(),
-            #[cfg(feature = "auth")]
             Self::Forbidden => (StatusCode::FORBIDDEN, Json(json!({ "error": "Forbidden" }))).into_response(),
         }
     }
