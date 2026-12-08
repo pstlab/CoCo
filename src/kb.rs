@@ -1,6 +1,6 @@
 use crate::CoCoError;
 use crate::model::{CoCoClass, CoCoObject, CoCoProperty, CoCoPropertyKind, CoCoRule, CoCoValue, TimedValue, object_from_json, resolve_hierarchy, values_from_json};
-use clips::{ClipsError, ClipsValue, Env, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type};
+use clips::{ClipsError, ClipsValue, Env, Environment, Fact, FactBuilder, FactModifier, Multifield, MultifieldBuilder, Type, UDFContext, UdfEnv};
 use jiff::Timestamp;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -9,6 +9,8 @@ use std::fmt::Write;
 use std::rc::Rc;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info};
+
+type UdfCallback = Box<dyn Fn(&mut UdfEnv, &mut UDFContext) -> ClipsValue + Send + 'static>;
 
 struct State {
     classes: HashMap<String, CoCoClass>,  // class name -> class definition
@@ -356,6 +358,10 @@ impl KnowledgeBase {
                         }
                         let _ = reply.send(res);
                     }
+                    KnowledgeBaseCommand::AddUdf { name, return_types, min_args, max_args, arg_types, callback, reply } => {
+                        let res = env.add_udf(&name, return_types, min_args, max_args, arg_types, move |env, ctx| callback(env, ctx)).map_err(KnowledgeBaseError::from);
+                        let _ = reply.send(res);
+                    }
                 }
             }
         });
@@ -431,6 +437,22 @@ impl KnowledgeBase {
 
     pub async fn set_values_from_json(&self, object_id: String, raw: Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
         self.ask(|reply| KnowledgeBaseCommand::SetValuesFromJson(object_id, raw, timestamp, reply)).await?
+    }
+
+    pub async fn add_udf<F>(&self, name: impl Into<String>, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: F) -> Result<(), KnowledgeBaseError>
+    where
+        F: Fn(&mut UdfEnv, &mut UDFContext) -> ClipsValue + Send + 'static,
+    {
+        self.ask_result(|reply| KnowledgeBaseCommand::AddUdf {
+            name: name.into(),
+            return_types,
+            min_args,
+            max_args,
+            arg_types,
+            callback: Box::new(callback),
+            reply,
+        })
+        .await
     }
 }
 
@@ -870,23 +892,23 @@ impl std::error::Error for KnowledgeBaseError {
     }
 }
 
-#[derive(Debug)]
 enum KnowledgeBaseCommand {
-    CreateClass(CoCoClass, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                           // (class, reply)
-    GetClasses(oneshot::Sender<Vec<CoCoClass>>),                                                                       // (reply)
-    GetClass(String, oneshot::Sender<Result<CoCoClass, KnowledgeBaseError>>),                                          // (class_name, reply)
-    CreateRule(CoCoRule, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                             // (rule, reply)
-    GetRules(oneshot::Sender<Vec<CoCoRule>>),                                                                          // (reply)
-    GetRule(String, oneshot::Sender<Result<CoCoRule, KnowledgeBaseError>>),                                            // (rule_name, reply)
-    ParseObject(Value, oneshot::Sender<Result<CoCoObject, CoCoError>>),                                                // (json, reply)
-    CreateObject(CoCoObject, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                 // (object, reply)
-    GetObjects(oneshot::Sender<Vec<CoCoObject>>),                                                                      // (reply)
-    GetObject(String, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                        // (object_id, reply)
-    GetObjectsByClasses(Vec<String>, oneshot::Sender<Result<Vec<CoCoObject>, KnowledgeBaseError>>),                    // (class_names, reply)
-    ObjectHasAnyClass(String, Vec<String>, oneshot::Sender<Result<bool, KnowledgeBaseError>>),                         // (object_id, class_names, reply)
-    AddClassToObject(String, String, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                 // (object_id, class_name, reply)
-    SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>), // (object_id, properties, timestamp, reply)
-    SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),                       // (object_id, json, timestamp, reply)
+    CreateClass(CoCoClass, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                                                                  // (class, reply)
+    GetClasses(oneshot::Sender<Vec<CoCoClass>>),                                                                                                                                              // (reply)
+    GetClass(String, oneshot::Sender<Result<CoCoClass, KnowledgeBaseError>>),                                                                                                                 // (class_name, reply)
+    CreateRule(CoCoRule, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                                                                    // (rule, reply)
+    GetRules(oneshot::Sender<Vec<CoCoRule>>),                                                                                                                                                 // (reply)
+    GetRule(String, oneshot::Sender<Result<CoCoRule, KnowledgeBaseError>>),                                                                                                                   // (rule_name, reply)
+    ParseObject(Value, oneshot::Sender<Result<CoCoObject, CoCoError>>),                                                                                                                       // (json, reply)
+    CreateObject(CoCoObject, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                                                                                        // (object, reply)
+    GetObjects(oneshot::Sender<Vec<CoCoObject>>),                                                                                                                                             // (reply)
+    GetObject(String, oneshot::Sender<Result<CoCoObject, KnowledgeBaseError>>),                                                                                                               // (object_id, reply)
+    GetObjectsByClasses(Vec<String>, oneshot::Sender<Result<Vec<CoCoObject>, KnowledgeBaseError>>),                                                                                           // (class_names, reply)
+    ObjectHasAnyClass(String, Vec<String>, oneshot::Sender<Result<bool, KnowledgeBaseError>>),                                                                                                // (object_id, class_names, reply)
+    AddClassToObject(String, String, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                                                        // (object_id, class_name, reply)
+    SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>),                                                                        // (object_id, properties, timestamp, reply)
+    SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),                                                                                              // (object_id, json, timestamp, reply)
+    AddUdf { name: String, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: UdfCallback, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> }, // (name, return_types, min_args, max_args, arg_types, callback, reply)
 }
 
 #[derive(Debug)]

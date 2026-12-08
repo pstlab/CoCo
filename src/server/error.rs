@@ -43,7 +43,7 @@ impl IntoResponse for CoCoError {
                 DatabaseError::AlreadyExists(_) => StatusCode::CONFLICT,
                 DatabaseError::Connection(_) | DatabaseError::Query(_) | DatabaseError::Serialization(_) => StatusCode::INTERNAL_SERVER_ERROR,
             },
-            CoCoError::ModuleError(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            CoCoError::Module(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
 
         if status.is_server_error() {

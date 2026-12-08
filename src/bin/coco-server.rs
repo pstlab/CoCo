@@ -1,3 +1,7 @@
+#[cfg(feature = "fcm")]
+use coco::modules::fcm;
+#[cfg(feature = "mqtt")]
+use coco::modules::mqtt;
 use coco::{
     CoCo,
     db::mongodb::MongoDB,
@@ -15,21 +19,42 @@ async fn main() -> Result<(), Box<dyn Error>> {
     fmt().with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))).init();
 
     let db = MongoDB::from_env().await?;
-    let coco = CoCo::new(db).await?;
+    let coco = CoCo::new(db.clone()).await?;
     #[cfg(feature = "mqtt")]
     let coco = if std::env::var("MQTT_BROKER").is_ok() {
-        coco.with_module(coco::modules::mqtt::MqttModule::from_env()).await?
+        coco.with_module(mqtt::MqttModule::from_env()).await?
     } else {
         warn!("MQTT_BROKER not set, skipping MQTT module initialization");
         coco
     };
+    #[cfg(feature = "fcm")]
+    let fcm = if std::env::var("FCM_PROJECT_ID").is_ok() {
+        let module = fcm::FcmModule::from_env(db.clone())?;
+        Some(module)
+    } else {
+        warn!("FCM_PROJECT_ID not set, skipping FCM module initialization");
+        None
+    };
+    #[cfg(feature = "fcm")]
+    let coco = match fcm.clone() {
+        Some(module) => coco.with_module(module).await?,
+        None => coco,
+    };
     let auth = MongoAuth::from_env().await?;
     let jwt = jwt_from_env()?;
+
+    let server = CoCoServer::new(coco.clone(), auth, jwt);
+
+    #[cfg(feature = "fcm")]
+    let server = match fcm {
+        Some(module) => server.nest_protected("/fcm", module.router(coco)),
+        None => server,
+    };
 
     let host = std::env::var("COCO_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
     let port: u16 = std::env::var("COCO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8080);
 
-    CoCoServer::new(coco, auth, jwt).serve((host.as_str(), port)).await?;
+    server.serve((host.as_str(), port)).await?;
     Ok(())
 }
 

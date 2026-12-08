@@ -1,5 +1,7 @@
 use crate::{CoCo, CoCoError, db::Database};
 
+#[cfg(feature = "fcm")]
+pub mod fcm;
 #[cfg(feature = "mqtt")]
 pub mod mqtt;
 

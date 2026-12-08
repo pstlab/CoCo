@@ -25,7 +25,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
 
 #[derive(Clone)]
-struct Caller(Role);
+pub struct Caller(Role);
 
 impl<S: Send + Sync> FromRequestParts<S> for Caller {
     type Rejection = StatusCode;
@@ -36,11 +36,11 @@ impl<S: Send + Sync> FromRequestParts<S> for Caller {
 }
 
 impl Caller {
-    fn require_admin(&self) -> Result<(), ServerError> {
+    pub fn require_admin(&self) -> Result<(), ServerError> {
         if self.0.is_admin() { Ok(()) } else { Err(ServerError::Forbidden) }
     }
 
-    async fn require_create<D: Database>(&self, coco: &CoCo<D>, classes: &HashSet<String>) -> Result<(), ServerError> {
+    pub async fn require_create<D: Database>(&self, coco: &CoCo<D>, classes: &HashSet<String>) -> Result<(), ServerError> {
         if self.0.can_write_all() {
             return Ok(());
         }
@@ -64,7 +64,7 @@ impl Caller {
         Ok(())
     }
 
-    async fn require_read<D: Database>(&self, coco: &CoCo<D>, object: &CoCoObject) -> Result<(), ServerError> {
+    pub async fn require_read<D: Database>(&self, coco: &CoCo<D>, object: &CoCoObject) -> Result<(), ServerError> {
         let id = object.id.as_deref().unwrap_or_default();
         if self.0.can_read(id, &object.classes) {
             return Ok(());
@@ -76,7 +76,7 @@ impl Caller {
         Err(ServerError::Forbidden)
     }
 
-    async fn require_write<D: Database>(&self, coco: &CoCo<D>, object_id: &str) -> Result<(), ServerError> {
+    pub async fn require_write<D: Database>(&self, coco: &CoCo<D>, object_id: &str) -> Result<(), ServerError> {
         if self.0.can_write(object_id, &HashSet::new()) {
             return Ok(());
         }
@@ -87,7 +87,7 @@ impl Caller {
         Err(ServerError::Forbidden)
     }
 
-    async fn filter_readable<D: Database>(&self, coco: &CoCo<D>, objects: &mut Vec<CoCoObject>) -> Result<(), ServerError> {
+    pub async fn filter_readable<D: Database>(&self, coco: &CoCo<D>, objects: &mut Vec<CoCoObject>) -> Result<(), ServerError> {
         if self.0.can_read_all() {
             return Ok(());
         }
@@ -105,7 +105,7 @@ impl Caller {
         Ok(())
     }
 
-    async fn can_receive<D: Database>(&self, coco: &CoCo<D>, event: &CoCoEvent) -> bool {
+    pub async fn can_receive<D: Database>(&self, coco: &CoCo<D>, event: &CoCoEvent) -> bool {
         match event {
             CoCoEvent::ClassCreated { .. } | CoCoEvent::RuleCreated { .. } => true,
             CoCoEvent::ObjectCreated { object } => self.require_read(coco, object).await.is_ok(),

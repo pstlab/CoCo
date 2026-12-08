@@ -45,6 +45,10 @@ impl MongoDB {
 
         Self::new(name, connection_string).await
     }
+
+    pub fn database(&self) -> &mongodb::Database {
+        &self.db
+    }
 }
 
 impl Database for MongoDB {

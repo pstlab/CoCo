@@ -9,6 +9,8 @@ pub mod auth;
 mod error;
 pub mod routes;
 
+pub use error::ServerError;
+
 pub struct CoCoServer {
     public_routes: Router,
     protected_routes: Router,

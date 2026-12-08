@@ -3,6 +3,7 @@ use crate::{
     kb::{KnowledgeBase, KnowledgeBaseError, KnowledgeBaseEvent},
     model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue},
 };
+use clips::{ClipsValue, Type, UDFContext, UdfEnv};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
@@ -167,6 +168,14 @@ impl<D: Database> CoCo<D> {
     pub async fn set_values_from_json(&self, object_id: String, raw: Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
         self.kb.set_values_from_json(object_id, raw, timestamp).await
     }
+
+    pub async fn add_udf<F>(&self, name: impl Into<String>, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: F) -> Result<(), CoCoError>
+    where
+        F: Fn(&mut UdfEnv, &mut UDFContext) -> ClipsValue + Send + 'static,
+    {
+        self.kb.add_udf(name, return_types, min_args, max_args, arg_types, callback).await?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -191,7 +200,7 @@ pub enum CoCoError {
     // Error from the database
     Database(DatabaseError),
     // Error from a module
-    ModuleError(String),
+    Module(String),
 }
 
 impl From<DatabaseError> for CoCoError {
@@ -222,7 +231,7 @@ impl fmt::Display for CoCoError {
             CoCoError::JsonParse(msg) => write!(f, "JSON parse error: {msg}"),
             CoCoError::InvalidValue(msg) => write!(f, "Invalid value: {msg}"),
             CoCoError::KnowledgeBase(err) => write!(f, "Knowledge base error: {err}"),
-            CoCoError::ModuleError(msg) => write!(f, "Module error: {msg}"),
+            CoCoError::Module(msg) => write!(f, "Module error: {msg}"),
             CoCoError::Database(err) => write!(f, "Database error: {err}"),
         }
     }
