@@ -9,7 +9,7 @@ import { CoCoApp } from "../src/index.js";
 const client = new CoCoClient({ baseUrl: import.meta.env.VITE_COCO_URL ?? "http://localhost:3000", storage: new WebTokenStorage(), });
 const store = new CoCoStore(client);
 
-flick.mount(document.getElementById("app")!, () => CoCoApp(store));
+flick.mount(() => CoCoApp(store), "app");
 
 if (store.isAuthenticated) {
     void store.sync().catch(() => { });
