@@ -61,7 +61,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    error, fmt,
+    error, fmt, io,
 };
 use tokio::sync::broadcast;
 use tracing::error;
@@ -70,6 +70,7 @@ pub mod db;
 pub mod kb;
 pub mod model;
 pub mod modules;
+pub mod seed;
 #[cfg(feature = "server")]
 pub mod server;
 
@@ -425,6 +426,8 @@ pub enum CoCoError {
     Database(DatabaseError),
     /// An error originated while initializing or running a [`modules::CoCoModule`].
     Module(String),
+    /// An error originated from the underlying I/O layer.
+    Io(io::Error),
 }
 
 impl From<DatabaseError> for CoCoError {
@@ -436,6 +439,12 @@ impl From<DatabaseError> for CoCoError {
 impl From<KnowledgeBaseError> for CoCoError {
     fn from(err: KnowledgeBaseError) -> Self {
         Self::KnowledgeBase(err)
+    }
+}
+
+impl From<io::Error> for CoCoError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
     }
 }
 
@@ -457,6 +466,7 @@ impl fmt::Display for CoCoError {
             CoCoError::KnowledgeBase(err) => write!(f, "Knowledge base error: {err}"),
             CoCoError::Module(msg) => write!(f, "Module error: {msg}"),
             CoCoError::Database(err) => write!(f, "Database error: {err}"),
+            CoCoError::Io(err) => write!(f, "I/O error: {err}"),
         }
     }
 }
