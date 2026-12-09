@@ -9,7 +9,10 @@ use mongodb::{
     error::{self, ErrorKind, WriteFailure},
     options::IndexOptions,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+};
 
 #[derive(Clone)]
 pub struct MongoDB {
@@ -36,10 +39,10 @@ impl MongoDB {
     }
 
     pub async fn from_env() -> Result<Self, DatabaseError> {
-        let name = std::env::var("COCO_DB_NAME").unwrap_or_else(|_| "coco".to_owned());
-        let connection_string = std::env::var("COCO_DB_URI").unwrap_or_else(|_| {
-            let host = std::env::var("COCO_DB_HOST").unwrap_or_else(|_| "localhost".to_owned());
-            let port = std::env::var("COCO_DB_PORT").unwrap_or_else(|_| "27017".to_owned());
+        let name = env::var("COCO_DB_NAME").unwrap_or_else(|_| "coco".to_owned());
+        let connection_string = env::var("COCO_DB_URI").unwrap_or_else(|_| {
+            let host = env::var("COCO_DB_HOST").unwrap_or_else(|_| "localhost".to_owned());
+            let port = env::var("COCO_DB_PORT").unwrap_or_else(|_| "27017".to_owned());
             format!("mongodb://{host}:{port}/{name}")
         });
 

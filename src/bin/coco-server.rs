@@ -12,6 +12,7 @@ use coco::{
     },
 };
 use std::error::Error;
+use std::{env, path};
 use tower_http::services::ServeDir;
 use tracing::warn;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -23,14 +24,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let db = MongoDB::from_env().await?;
     let coco = CoCo::new(db.clone()).await?;
     #[cfg(feature = "mqtt")]
-    let coco = if std::env::var("MQTT_BROKER").is_ok() {
+    let coco = if env::var("MQTT_BROKER").is_ok() {
         coco.with_module(mqtt::MqttModule::from_env()).await?
     } else {
         warn!("MQTT_BROKER not set, skipping MQTT module initialization");
         coco
     };
     #[cfg(feature = "fcm")]
-    let fcm = if std::env::var("FCM_PROJECT_ID").is_ok() {
+    let fcm = if env::var("FCM_PROJECT_ID").is_ok() {
         let module = fcm::FcmModule::from_env(db.clone())?;
         Some(module)
     } else {
@@ -47,8 +48,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let server = CoCoServer::new(coco.clone(), auth, jwt);
 
-    let server = match std::env::var("COCO_STATIC_DIR") {
-        Ok(dir) if std::path::Path::new(&dir).is_dir() => {
+    let server = match env::var("COCO_STATIC_DIR") {
+        Ok(dir) if path::Path::new(&dir).is_dir() => {
             tracing::info!("Serving static web UI from '{dir}'");
             server.merge_public(Router::new().fallback_service(ServeDir::new(dir)))
         }
@@ -68,15 +69,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         None => server,
     };
 
-    let host = std::env::var("COCO_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
-    let port: u16 = std::env::var("COCO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8080);
+    let host = env::var("COCO_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
+    let port: u16 = env::var("COCO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8080);
 
     server.serve((host.as_str(), port)).await?;
     Ok(())
 }
 
 fn jwt_from_env() -> Result<JwtConfig, Box<dyn Error>> {
-    let secret = match std::env::var("JWT_SECRET") {
+    let secret = match env::var("JWT_SECRET") {
         Ok(s) => s,
         Err(_) => {
             tracing::warn!("JWT_SECRET not set, falling back to insecure default secret");
@@ -84,8 +85,8 @@ fn jwt_from_env() -> Result<JwtConfig, Box<dyn Error>> {
         }
     };
 
-    let access_ttl: i64 = std::env::var("JWT_ACCESS_TTL_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(900);
-    let refresh_ttl: i64 = std::env::var("JWT_REFRESH_TTL_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(604_800);
+    let access_ttl: i64 = env::var("JWT_ACCESS_TTL_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(900);
+    let refresh_ttl: i64 = env::var("JWT_REFRESH_TTL_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(604_800);
 
     Ok(JwtConfig::from_secret(secret.as_bytes(), access_ttl, refresh_ttl)?)
 }

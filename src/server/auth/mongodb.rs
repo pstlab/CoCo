@@ -1,3 +1,5 @@
+use std::env;
+
 use crate::{
     db::DatabaseError,
     server::auth::{AuthProvider, Role, UserInfo, UserStatus, UserUpdate, hash_password, verify_password},
@@ -46,17 +48,17 @@ impl MongoAuth {
     }
 
     pub async fn from_env() -> Result<Self, DatabaseError> {
-        let name = std::env::var("USERS_DB_NAME").unwrap_or_else(|_| "coco_users".to_owned());
-        let connection_string = std::env::var("USERS_DB_URI").unwrap_or_else(|_| {
-            let host = std::env::var("USERS_DB_HOST").unwrap_or_else(|_| "localhost".to_owned());
-            let port = std::env::var("USERS_DB_PORT").unwrap_or_else(|_| "27017".to_owned());
+        let name = env::var("USERS_DB_NAME").unwrap_or_else(|_| "coco_users".to_owned());
+        let connection_string = env::var("USERS_DB_URI").unwrap_or_else(|_| {
+            let host = env::var("USERS_DB_HOST").unwrap_or_else(|_| "localhost".to_owned());
+            let port = env::var("USERS_DB_PORT").unwrap_or_else(|_| "27017".to_owned());
             format!("mongodb://{host}:{port}/{name}")
         });
 
         let auth = Self::new(name, connection_string).await?;
 
-        let initial_username = std::env::var("INITIAL_ADMIN_USERNAME").unwrap_or_else(|_| "admin".to_owned());
-        let initial_password = match std::env::var("INITIAL_ADMIN_PASSWORD") {
+        let initial_username = env::var("INITIAL_ADMIN_USERNAME").unwrap_or_else(|_| "admin".to_owned());
+        let initial_password = match env::var("INITIAL_ADMIN_PASSWORD") {
             Ok(pwd) => pwd,
             Err(_) => {
                 warn!("INITIAL_ADMIN_PASSWORD not set, falling back to default password");
