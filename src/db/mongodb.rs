@@ -10,7 +10,7 @@ use mongodb::{
     options::IndexOptions,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     env,
 };
 
@@ -98,6 +98,30 @@ impl Database for MongoDB {
         }
 
         self.db.collection::<Document>("objects").insert_one(doc).await?;
+
+        if let Some(vals) = &object.values
+            && !vals.is_empty()
+        {
+            let mut by_ts: BTreeMap<i64, Document> = BTreeMap::new();
+            for (k, tv) in vals {
+                let bson_val = to_bson(&tv.value).map_err(|e| DatabaseError::Serialization(e.to_string()))?;
+                by_ts.entry(tv.timestamp.as_millisecond()).or_default().insert(k, bson_val);
+            }
+
+            let history_docs: Vec<Document> = by_ts
+                .into_iter()
+                .map(|(ts_ms, data_doc)| {
+                    doc! {
+                        "object_id": &id,
+                        "timestamp": DateTime::from_millis(ts_ms),
+                        "values": data_doc,
+                    }
+                })
+                .collect();
+
+            self.db.collection::<Document>("object_data").insert_many(history_docs).await?;
+        }
+
         Ok(id)
     }
 
