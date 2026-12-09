@@ -3,6 +3,7 @@ import type { CoCoClass, CoCoEvent, CoCoObject, CoCoRule, Role } from "./types.j
 
 export interface SessionClaims {
   sub: string;
+  username?: string;
   role: Role;
   iat: number;
   exp: number;

@@ -27,6 +27,7 @@ let loading = false;
 let busyUserId: string | null = null;
 let errorMsg: string | null = null;
 let loadSeq = 0;
+let mounted = false;
 
 let editDraft: EditDraft | null = null;
 let savingEdit = false;
@@ -37,6 +38,7 @@ let newPassword = "";
 let creatingUser = false;
 
 async function loadUsers(store: CoCoStore): Promise<void> {
+  if (!mounted) return;
   const seq = ++loadSeq;
   loading = true;
   errorMsg = null;
@@ -44,13 +46,13 @@ async function loadUsers(store: CoCoStore): Promise<void> {
 
   try {
     const list = await store.client.auth.listUsers();
-    if (seq !== loadSeq) return;
+    if (!mounted || seq !== loadSeq) return;
     users = list.sort((a, b) => a.username.localeCompare(b.username));
   } catch (err) {
-    if (seq !== loadSeq) return;
+    if (!mounted || seq !== loadSeq) return;
     errorMsg = err instanceof Error ? err.message : String(err);
   } finally {
-    if (seq === loadSeq) {
+    if (mounted && seq === loadSeq) {
       loading = false;
       flick.redraw();
     }
@@ -153,13 +155,15 @@ async function saveEdit(store: CoCoStore): Promise<void> {
       status: editDraft.status,
       role,
     });
+    if (!mounted) return;
     users = users.map((u) => (u.id === updated.id ? updated : u));
     editDraft = null;
   } catch (err) {
+    if (!mounted) return;
     errorMsg = err instanceof Error ? err.message : String(err);
   } finally {
     savingEdit = false;
-    flick.redraw();
+    if (mounted) flick.redraw();
   }
 }
 
@@ -171,13 +175,15 @@ async function quickApprove(store: CoCoStore, user: UserInfo): Promise<void> {
 
   try {
     const updated = await store.client.auth.updateUser(user.id, { status: "active" });
+    if (!mounted) return;
     users = users.map((u) => (u.id === updated.id ? updated : u));
     if (editDraft?.id === updated.id) editDraft.status = updated.status;
   } catch (err) {
+    if (!mounted) return;
     errorMsg = err instanceof Error ? err.message : String(err);
   } finally {
     busyUserId = null;
-    flick.redraw();
+    if (mounted) flick.redraw();
   }
 }
 
@@ -191,13 +197,15 @@ async function removeUser(store: CoCoStore, user: UserInfo): Promise<void> {
 
   try {
     await store.client.auth.deleteUser(user.id);
+    if (!mounted) return;
     users = users.filter((u) => u.id !== user.id);
     if (editDraft?.id === user.id) editDraft = null;
   } catch (err) {
+    if (!mounted) return;
     errorMsg = err instanceof Error ? err.message : String(err);
   } finally {
     busyUserId = null;
-    flick.redraw();
+    if (mounted) flick.redraw();
   }
 }
 
@@ -211,15 +219,17 @@ async function createUser(store: CoCoStore, e: Event): Promise<void> {
 
   try {
     const created = await store.client.auth.register(newUsername.trim(), newPassword);
+    if (!mounted) return;
     users = [...users, created].sort((a, b) => a.username.localeCompare(b.username));
     newUsername = "";
     newPassword = "";
     showCreateForm = false;
   } catch (err) {
+    if (!mounted) return;
     errorMsg = err instanceof Error ? err.message : String(err);
   } finally {
     creatingUser = false;
-    flick.redraw();
+    if (mounted) flick.redraw();
   }
 }
 
@@ -568,11 +578,16 @@ export function UsersPage(store: CoCoStore): VNode {
   return h(
     "div.container.mt-2",
     {
+      key: "users-page",
       hook: {
         insert: () => {
-          void loadUsers(store);
+          mounted = true;
+          queueMicrotask(() => {
+            if (mounted) void loadUsers(store);
+          });
         },
         destroy: () => {
+          mounted = false;
           loadSeq += 1;
           editDraft = null;
           showCreateForm = false;

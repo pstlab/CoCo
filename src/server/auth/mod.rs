@@ -271,6 +271,8 @@ enum TokenKind {
 pub struct Claims {
     /// Subject (authenticated user ID).
     pub sub: String,
+    /// Username of the authenticated user (for convenience).
+    pub username: String,
     /// Authorization [`Role`] snapshotted when the access token was issued.
     pub role: Role,
     /// Issued-at Unix timestamp in seconds.
@@ -326,6 +328,7 @@ impl JwtConfig {
         let now = Timestamp::now().as_second();
         let claims = Claims {
             sub: user.id.clone(),
+            username: user.username.clone(),
             role: user.role.clone(),
             iat: now,
             exp: now + self.access_ttl_seconds,

@@ -12,7 +12,7 @@ let dropdown: Dropdown | null = null;
 
 export function UserButton(store: CoCoStore): VNode {
   const authenticated = store.isAuthenticated;
-  const displayLabel = store.username ?? store.claims?.sub ?? "Account";
+  const displayLabel = store.claims?.username ?? store.username ?? store.claims?.sub ?? "Account";
 
   const handleLogin = async (e?: Event): Promise<void> => {
     e?.preventDefault();
@@ -60,38 +60,38 @@ export function UserButton(store: CoCoStore): VNode {
     h("ul.dropdown-menu.dropdown-menu-end", [
       authenticated
         ? h(
-            "li",
-            h(
-              "button.dropdown-item",
-              {
-                attrs: { type: "button" },
-                on: {
-                  click: () => {
-                    store.logout();
-                    flick.redraw();
-                  },
+          "li",
+          h(
+            "button.dropdown-item",
+            {
+              attrs: { type: "button" },
+              on: {
+                click: () => {
+                  store.logout();
+                  flick.redraw();
                 },
               },
-              "Logout",
-            ),
-          )
-        : h(
-            "li",
-            h(
-              "button.dropdown-item",
-              {
-                attrs: { type: "button" },
-                on: {
-                  click: () => {
-                    loginError = null;
-                    flick.redraw();
-                    loginModal?.show();
-                  },
-                },
-              },
-              "Login",
-            ),
+            },
+            "Logout",
           ),
+        )
+        : h(
+          "li",
+          h(
+            "button.dropdown-item",
+            {
+              attrs: { type: "button" },
+              on: {
+                click: () => {
+                  loginError = null;
+                  flick.redraw();
+                  loginModal?.show();
+                },
+              },
+            },
+            "Login",
+          ),
+        ),
     ]),
     h(
       "div.modal.fade",
