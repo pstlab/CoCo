@@ -1,0 +1,3 @@
+[env]
+COCO_STATIC_DIR = { value = "clients/web/ui/playground/dist", relative = true }
+RUST_LOG = "info,coco=debug"

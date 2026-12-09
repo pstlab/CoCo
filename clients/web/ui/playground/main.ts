@@ -6,11 +6,16 @@ import { CoCoClient, CoCoStore, WebTokenStorage } from "@pstlab/coco";
 import { flick } from "@ratiosolver/flick";
 import { CoCoApp } from "../src/index.js";
 
-const client = new CoCoClient({ baseUrl: import.meta.env.VITE_COCO_URL ?? "http://localhost:3000", storage: new WebTokenStorage(), });
+const baseUrl = import.meta.env.VITE_COCO_URL ?? (import.meta.env.DEV ? "/coco" : new URL(".", window.location.href).href);
+
+const client = new CoCoClient({
+  baseUrl,
+  storage: new WebTokenStorage(),
+});
 const store = new CoCoStore(client);
 
 flick.mount(() => CoCoApp(store), "app");
 
 if (store.isAuthenticated) {
-    void store.sync().catch(() => { });
+  void store.sync().catch(() => { });
 }
