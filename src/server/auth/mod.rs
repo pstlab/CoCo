@@ -24,12 +24,12 @@
 //!
 //! | Method & Path | Auth | Success | Description |
 //! | :--- | :--- | :--- | :--- |
-//! | `POST /auth/login` | Public | `200 OK` | Authenticates `{"username", "password"}` for an [`UserStatus::Active`] user and returns access + refresh tokens. |
-//! | `POST /auth/refresh` | Public | `200 OK` | Exchanges `{"refresh_token"}` for a fresh token pair after re-checking that the user is still active. |
-//! | `POST /auth/register` | Public | `202 Accepted` | Registers a new account (typically created as [`UserStatus::Pending`] for admin approval). |
-//! | `GET /auth/users` | Admin | `200 OK` | Lists users, optionally filtered by `?status=pending\|active\|disabled`. |
-//! | `PATCH /auth/users/{id}` | Admin | `200 OK` | Updates another user's `status` and/or `role` (self-modification returns `400 Bad Request`). |
-//! | `DELETE /auth/users/{id}` | Admin | `204 No Content` | Deletes another user account (self-deletion returns `400 Bad Request`). |
+//! | `POST /login` | Public | `200 OK` | Authenticates `{"username", "password"}` for an [`UserStatus::Active`] user and returns access + refresh tokens. |
+//! | `POST /refresh` | Public | `200 OK` | Exchanges `{"refresh_token"}` for a fresh token pair after re-checking that the user is still active. |
+//! | `POST /register` | Public | `202 Accepted` | Registers a new account (typically created as [`UserStatus::Pending`] for admin approval). |
+//! | `GET /users` | Admin | `200 OK` | Lists users, optionally filtered by `?status=pending\|active\|disabled`. |
+//! | `PATCH /users/{id}` | Admin | `200 OK` | Updates another user's `status` and/or `role` (self-modification returns `400 Bad Request`). |
+//! | `DELETE /users/{id}` | Admin | `204 No Content` | Deletes another user account (self-deletion returns `400 Bad Request`). |
 //!
 //! # Example
 //!
@@ -214,7 +214,7 @@ pub struct UserInfo {
 }
 
 /// Partial administrative update applied to an existing user via
-/// `PATCH /auth/users/{id}`.
+/// `PATCH /users/{id}`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct UserUpdate {
     /// Optional replacement for the user's [`UserStatus`].

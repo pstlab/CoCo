@@ -125,7 +125,7 @@ export class HttpClient {
 
     this.refreshInFlight = (async () => {
       try {
-        const tokens = await this.request<TokenPair>("POST", "/auth/refresh", {
+        const tokens = await this.request<TokenPair>("POST", "/refresh", {
           body: { refresh_token: refreshToken },
           auth: false,
         });

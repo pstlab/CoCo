@@ -84,7 +84,7 @@ impl CoCoServer {
     pub fn new<D: Database, A: AuthProvider>(coco: CoCo<D>, auth_provider: A, jwt: JwtConfig) -> Self {
         let auth_routes = auth::auth_routes(auth_provider, jwt.clone());
         Self {
-            public_routes: Router::new().nest("/auth", auth_routes),
+            public_routes: Router::new().merge(auth_routes),
             protected_routes: routes::coco_routes::<CoCo<D>, D>().with_state(coco),
             jwt,
         }

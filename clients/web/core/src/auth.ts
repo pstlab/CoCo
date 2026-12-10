@@ -5,7 +5,7 @@ export class AuthClient {
   constructor(private readonly http: HttpClient) { }
 
   async login(username: string, password: string): Promise<TokenPair> {
-    const tokens = await this.http.request<TokenPair>("POST", "/auth/login", {
+    const tokens = await this.http.request<TokenPair>("POST", "/login", {
       body: { username, password },
       auth: false,
     });
@@ -18,7 +18,7 @@ export class AuthClient {
   }
 
   register(username: string, password: string): Promise<UserInfo> {
-    return this.http.request<UserInfo>("POST", "/auth/register", {
+    return this.http.request<UserInfo>("POST", "/register", {
       body: { username, password },
       auth: false,
     });
@@ -29,7 +29,7 @@ export class AuthClient {
   }
 
   listUsers(status?: UserStatus): Promise<UserInfo[]> {
-    return this.http.request<UserInfo[]>("GET", "/auth/users", {
+    return this.http.request<UserInfo[]>("GET", "/users", {
       query: { status },
     });
   }
@@ -37,7 +37,7 @@ export class AuthClient {
   updateUser(id: string, update: UserUpdate): Promise<UserInfo> {
     return this.http.request<UserInfo>(
       "PATCH",
-      `/auth/users/${encodeURIComponent(id)}`,
+      `/users/${encodeURIComponent(id)}`,
       { body: update },
     );
   }
@@ -45,7 +45,7 @@ export class AuthClient {
   deleteUser(id: string): Promise<void> {
     return this.http.request<void>(
       "DELETE",
-      `/auth/users/${encodeURIComponent(id)}`,
+      `/users/${encodeURIComponent(id)}`,
     );
   }
 }
