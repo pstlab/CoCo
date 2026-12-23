@@ -1,6 +1,6 @@
 [package]
 name = "coco-reasoner"
-version = "0.3.6"
+version = "0.3.7"
 authors = ["Riccardo De Benedictis"]
 edition = "2024"
 rust-version = "1.88"
@@ -20,7 +20,7 @@ name = "coco-server"
 required-features = ["cli"]
 
 [features]
-default = ["mongodb", "ollama"]
+default = ["mongodb"]
 mongodb = ["dep:mongodb"]
 server = ["dep:axum", "dep:jsonwebtoken", "dep:argon2", "tokio/net"]
 mqtt = ["dep:rumqttc", "tokio/time"]

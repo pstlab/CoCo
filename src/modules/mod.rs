@@ -4,10 +4,10 @@ use crate::{CoCo, CoCoError, db::Database, kb::KnowledgeBase};
 pub mod fcm;
 #[cfg(feature = "mqtt")]
 pub mod mqtt;
-#[cfg(feature = "time")]
-pub mod time;
 #[cfg(feature = "ollama")]
 pub mod ollama;
+#[cfg(feature = "time")]
+pub mod time;
 
 pub trait CoCoModule<D: Database>: Sized + Send + 'static {
     /// Called before persisted rules are loaded into CLIPS.
