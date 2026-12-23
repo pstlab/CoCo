@@ -98,6 +98,7 @@ struct State {
 
     instance_facts: HashMap<String, HashMap<String, Fact>>,
     property_facts: HashMap<(String, String, String), Fact>,
+    ephemeral_facts: HashMap<String, Fact>,
 
     event_tx: mpsc::UnboundedSender<KnowledgeBaseEvent>,
 }
@@ -111,6 +112,7 @@ impl State {
 
             instance_facts: HashMap::new(),
             property_facts: HashMap::new(),
+            ephemeral_facts: HashMap::new(),
 
             event_tx,
         }
@@ -271,6 +273,18 @@ impl State {
             }
         }
         Ok(ids.into_iter().filter_map(|id| self.objects.get(id).cloned()).collect())
+    }
+
+    fn upsert_ephemeral_fact(&mut self, env: &mut Environment, key: String, template: &str, slots: &HashMap<String, ClipsValue>) -> Result<(), KnowledgeBaseError> {
+        let fact = if let Some(existing) = self.ephemeral_facts.get(&key) {
+            let modifier = set_clips_slots(env.fact_modifier(existing)?, slots)?;
+            modifier.modify()?
+        } else {
+            let builder = set_clips_slots(env.fact_builder(template)?, slots)?;
+            builder.assert()?
+        };
+        self.ephemeral_facts.insert(key, fact);
+        Ok(())
     }
 }
 
@@ -453,6 +467,23 @@ impl KnowledgeBase {
                         }
                         let _ = reply.send(res);
                     }
+                    KnowledgeBaseCommand::BuildConstruct(construct, reply) => {
+                        let res = env.build(&construct).map_err(KnowledgeBaseError::from);
+                        if res.is_ok() {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(res);
+                    }
+                    KnowledgeBaseCommand::UpsertEphemeralFact { key, template, slots, reply } => {
+                        let res = state.borrow_mut().upsert_ephemeral_fact(&mut env, key, &template, &slots);
+                        if res.is_ok() {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(res);
+                    }
+                    KnowledgeBaseCommand::PulseEphemeralFact { template, slots, reply } => {
+                        let _ = reply.send(pulse_ephemeral_fact(&mut env, &template, &slots));
+                    }
                     KnowledgeBaseCommand::AddUdf { name, return_types, min_args, max_args, arg_types, callback, reply } => {
                         let res = env.add_udf(&name, return_types, min_args, max_args, arg_types, move |env, ctx| callback(env, ctx)).map_err(KnowledgeBaseError::from);
                         let _ = reply.send(res);
@@ -631,6 +662,51 @@ impl KnowledgeBase {
     /// rejects the update.
     pub async fn set_values_from_json(&self, object_id: String, raw: Value, timestamp: Option<Timestamp>) -> Result<(), CoCoError> {
         self.ask(|reply| KnowledgeBaseCommand::SetValuesFromJson(object_id, raw, timestamp, reply)).await?
+    }
+
+    /// Compiles a raw CLIPS construct (such as a `deftemplate`, `deffunction`,
+    /// or internal rule) directly into the environment without persisting it,
+    /// then runs the agenda to completion.
+    ///
+    /// Intended for [`crate::modules::CoCoModule::setup`] to declare
+    /// module-owned templates before persisted rules are loaded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ClipsError`] if CLIPS rejects `construct`.
+    pub async fn build_construct(&self, construct: impl Into<String>) -> Result<(), KnowledgeBaseError> {
+        self.ask_result(|reply| KnowledgeBaseCommand::BuildConstruct(construct.into(), reply)).await
+    }
+
+    /// Asserts or updates an in-memory, non-persisted fact identified by `key`
+    /// using `template` and `slots`, then runs the CLIPS agenda.
+    ///
+    /// If a fact for `key` already exists, it is modified in place; otherwise
+    /// a new fact is asserted. Ephemeral facts are never written to the
+    /// database and do not emit [`KnowledgeBaseEvent`]s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::InvalidInput`] if a slot contains an
+    /// unsupported [`ClipsValue`] variant, or [`KnowledgeBaseError::ClipsError`]
+    /// if building/modifying the fact fails.
+    pub async fn upsert_ephemeral_fact(&self, key: impl Into<String>, template: impl Into<String>, slots: HashMap<String, ClipsValue>) -> Result<(), KnowledgeBaseError> {
+        self.ask_result(|reply| KnowledgeBaseCommand::UpsertEphemeralFact { key: key.into(), template: template.into(), slots, reply }).await
+    }
+
+    /// Asserts a transient, non-persisted fact using `template` and `slots`,
+    /// runs the CLIPS agenda to completion, and immediately retracts the fact.
+    ///
+    /// Useful for one-shot events (such as expired timers) that should trigger
+    /// matching rules once without remaining in working memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::InvalidInput`] if a slot contains an
+    /// unsupported [`ClipsValue`] variant, or [`KnowledgeBaseError::ClipsError`]
+    /// if asserting the fact fails.
+    pub async fn pulse_ephemeral_fact(&self, template: impl Into<String>, slots: HashMap<String, ClipsValue>) -> Result<(), KnowledgeBaseError> {
+        self.ask_result(|reply| KnowledgeBaseCommand::PulseEphemeralFact { template: template.into(), slots, reply }).await
     }
 
     /// Registers a custom CLIPS user-defined function (UDF) on the actor's
@@ -1062,6 +1138,28 @@ fn clips_to_coco(kind: &CoCoPropertyKind, val: &ClipsValue) -> Result<CoCoValue,
     }
 }
 
+fn set_clips_slots<S: SlotSetter>(mut setter: S, slots: &HashMap<String, ClipsValue>) -> Result<S, KnowledgeBaseError> {
+    for (slot, val) in slots {
+        setter = match val {
+            ClipsValue::Integer(i) => setter.put_int(slot, *i)?,
+            ClipsValue::Float(f) => setter.put_float(slot, *f)?,
+            ClipsValue::String(s) => setter.put_string(slot, s)?,
+            ClipsValue::Symbol(s) => setter.put_symbol(slot, s)?,
+            _ => {
+                return Err(KnowledgeBaseError::InvalidInput(format!("Unsupported ephemeral slot value for '{slot}': {val:?}")));
+            }
+        };
+    }
+    Ok(setter)
+}
+
+fn pulse_ephemeral_fact(env: &mut Environment, template: &str, slots: &HashMap<String, ClipsValue>) -> Result<(), KnowledgeBaseError> {
+    let fact = set_clips_slots(env.fact_builder(template)?, slots)?.assert()?;
+    let _ = env.run(-1);
+    let _ = env.retract_fact(fact);
+    Ok(())
+}
+
 /// Errors returned by [`KnowledgeBase`] operations.
 #[derive(Debug)]
 pub enum KnowledgeBaseError {
@@ -1132,6 +1230,9 @@ enum KnowledgeBaseCommand {
     AddClassToObject(String, String, oneshot::Sender<Result<(), KnowledgeBaseError>>),
     SetValues(String, HashMap<String, CoCoValue>, Option<Timestamp>, oneshot::Sender<Result<(), KnowledgeBaseError>>),
     SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),
+    BuildConstruct(String, oneshot::Sender<Result<(), KnowledgeBaseError>>),
+    UpsertEphemeralFact { key: String, template: String, slots: HashMap<String, ClipsValue>, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> },
+    PulseEphemeralFact { template: String, slots: HashMap<String, ClipsValue>, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> },
     AddUdf { name: String, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: UdfCallback, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> },
 }
 

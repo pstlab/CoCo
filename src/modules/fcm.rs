@@ -67,6 +67,7 @@
 use crate::{
     CoCo, CoCoError,
     db::{Database, DatabaseError},
+    kb::KnowledgeBase,
     modules::CoCoModule,
     server::{ServerError, routes::Caller},
 };
@@ -183,25 +184,26 @@ impl<S: FcmTokenStore> FcmModule<S> {
 
 impl<D: Database, S: FcmTokenStore> CoCoModule<D> for FcmModule<S> {
     /// Loads the Google service account credentials, initializes the OAuth 2.0
-    /// authenticator, and registers the `send-message` CLIPS UDF on `coco`.
+    /// authenticator, and registers the `send-message` CLIPS UDF on `kb` before
+    /// persisted rules are compiled.
     ///
     /// # Errors
     ///
     /// Returns [`CoCoError::Module`] if reading the service account key or
     /// building the authenticator fails, or [`CoCoError::KnowledgeBase`] if
     /// registering the CLIPS UDF fails.
-    async fn init(self, coco: CoCo<D>) -> Result<(), CoCoError> {
+    async fn setup(&mut self, kb: &KnowledgeBase) -> Result<(), CoCoError> {
         let key = read_service_account_key(&self.credentials_path).await.map_err(|e| CoCoError::Module(format!("Failed to read service account key from '{}': {e}", self.credentials_path.display())))?;
 
         let auth = ServiceAccountAuthenticator::builder(key).build().await.map_err(|e| CoCoError::Module(format!("Failed to create FCM authenticator: {e}")))?;
 
         let url = format!("https://fcm.googleapis.com/v1/projects/{}/messages:send", self.project_id);
         let client = Client::new();
-        let store = self.store;
+        let store = self.store.clone();
         let shared_auth = Arc::new(auth);
         let handle = Handle::current();
 
-        coco.add_udf("send-message", vec![Type::VOID], 3, 3, vec![vec![Type::SYMBOL], vec![Type::STRING], vec![Type::STRING]], move |_env, ctx| {
+        kb.add_udf("send-message", vec![Type::VOID], 3, 3, vec![vec![Type::SYMBOL], vec![Type::STRING], vec![Type::STRING]], move |_env, ctx| {
             let Some(ClipsValue::Symbol(object_id)) = ctx.get_next_argument(Type::SYMBOL) else {
                 error!("Expected symbol for object ID argument in send-message UDF");
                 ctx.throw_error();
@@ -268,6 +270,10 @@ impl<D: Database, S: FcmTokenStore> CoCoModule<D> for FcmModule<S> {
         })
         .await?;
 
+        Ok(())
+    }
+
+    async fn init(self, _coco: CoCo<D>) -> Result<(), CoCoError> {
         Ok(())
     }
 }

@@ -62,8 +62,9 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     error, fmt, io,
+    pin::Pin,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tracing::error;
 
 pub mod db;
@@ -74,33 +75,55 @@ pub mod seed;
 #[cfg(feature = "server")]
 pub mod server;
 
-/// Main handle to a running CoCo reasoner instance.
+type ModuleInit<D> = Box<dyn FnOnce(CoCo<D>) -> Pin<Box<dyn Future<Output = Result<(), CoCoError>> + Send>> + Send>;
+
+/// Builder for configuring and starting a [`CoCo`] instance with attached
+/// [`modules::CoCoModule`]s.
 ///
-/// `CoCo` wraps the asynchronous [`KnowledgeBase`] actor, the backing
-/// [`Database`], and a broadcast channel for [`CoCoEvent`] notifications. It is
-/// cheaply [`Clone`]-able and safe to share across tasks, modules, and HTTP
-/// handlers.
-#[derive(Clone)]
-pub struct CoCo<D> {
-    kb: KnowledgeBase,
+/// Modules are initialized in two phases so that any CLIPS templates or UDFs
+/// registered during [`modules::CoCoModule::setup`] are available before
+/// persisted rules are compiled from the database, while background tasks and
+/// event subscriptions start in [`modules::CoCoModule::init`] once hydration
+/// has completed.
+pub struct CoCoBuilder<D> {
     db: D,
-    event_tx: broadcast::Sender<CoCoEvent>,
+    kb: KnowledgeBase,
+    kb_rx: mpsc::UnboundedReceiver<KnowledgeBaseEvent>,
+    inits: Vec<ModuleInit<D>>,
 }
 
-impl<D: Database> CoCo<D> {
-    /// Initializes a new [`CoCo`] instance backed by `db`.
-    ///
-    /// On startup, all persisted classes, objects, and rules are loaded from
-    /// `db` into the CLIPS knowledge base. A background Tokio task is also
-    /// spawned to persist runtime updates emitted by the knowledge base back
-    /// to `db` and re-broadcast them as [`CoCoEvent`]s.
+impl<D: Database> CoCoBuilder<D> {
+    /// Creates a new builder backed by `db` and spawns the underlying
+    /// [`KnowledgeBase`] actor.
+    pub fn new(db: D) -> Self {
+        let (kb, kb_rx) = KnowledgeBase::new();
+        Self { db, kb, kb_rx, inits: Vec::new() }
+    }
+
+    /// Runs [`modules::CoCoModule::setup`] immediately against the knowledge
+    /// base and schedules [`modules::CoCoModule::init`] to run after database
+    /// hydration completes in [`CoCoBuilder::build`].
     ///
     /// # Errors
     ///
-    /// Returns [`CoCoError::Database`] if loading initial state fails, or
-    /// [`CoCoError::KnowledgeBase`] if hydrating the CLIPS environment fails.
-    pub async fn new(db: D) -> Result<Self, CoCoError> {
-        let (kb, mut receiver) = KnowledgeBase::new();
+    /// Propagates any [`CoCoError`] returned by [`modules::CoCoModule::setup`].
+    pub async fn with_module<M: modules::CoCoModule<D>>(mut self, mut module: M) -> Result<Self, CoCoError> {
+        module.setup(&self.kb).await?;
+        self.inits.push(Box::new(move |coco| Box::pin(module.init(coco))));
+        Ok(self)
+    }
+
+    /// Hydrates classes, objects, and rules from the database into CLIPS,
+    /// starts the background persistence/broadcast loop, and runs
+    /// [`modules::CoCoModule::init`] for every registered module in order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::Database`] if loading persisted state fails,
+    /// [`CoCoError::KnowledgeBase`] if hydrating CLIPS fails, or any
+    /// [`CoCoError`] returned by a module's `init`.
+    pub async fn build(self) -> Result<CoCo<D>, CoCoError> {
+        let Self { db, kb, mut kb_rx, inits } = self;
         let (event_tx, _) = broadcast::channel(256);
 
         let classes = db.get_classes().await?;
@@ -121,7 +144,7 @@ impl<D: Database> CoCo<D> {
         let event_db = db.clone();
         let broadcast_tx = event_tx.clone();
         tokio::spawn(async move {
-            while let Some(event) = receiver.recv().await {
+            while let Some(event) = kb_rx.recv().await {
                 match event {
                     KnowledgeBaseEvent::AddedClass(object_id, class_name) => {
                         if let Err(e) = event_db.add_class_to_object(&object_id, &class_name).await {
@@ -145,17 +168,46 @@ impl<D: Database> CoCo<D> {
             }
         });
 
-        Ok(Self { kb, db, event_tx })
+        let coco = CoCo { kb, db, event_tx };
+        for init in inits {
+            init(coco.clone()).await?;
+        }
+        Ok(coco)
+    }
+}
+
+/// Main handle to a running CoCo reasoner instance.
+///
+/// `CoCo` wraps the asynchronous [`KnowledgeBase`] actor, the backing
+/// [`Database`], and a broadcast channel for [`CoCoEvent`] notifications. It is
+/// cheaply [`Clone`]-able and safe to share across tasks, modules, and HTTP
+/// handlers.
+#[derive(Clone)]
+pub struct CoCo<D> {
+    kb: KnowledgeBase,
+    db: D,
+    event_tx: broadcast::Sender<CoCoEvent>,
+}
+
+impl<D: Database> CoCo<D> {
+    /// Returns a [`CoCoBuilder`] for attaching [`modules::CoCoModule`]s before
+    /// hydrating persisted state from `db`.
+    pub fn builder(db: D) -> CoCoBuilder<D> {
+        CoCoBuilder::new(db)
     }
 
-    /// Initializes and attaches a [`modules::CoCoModule`] to this instance.
+    /// Initializes a new [`CoCo`] instance backed by `db` with no modules
+    /// attached.
+    ///
+    /// Shorthand for `CoCo::builder(db).build().await`. Use [`CoCo::builder`]
+    /// when registering modules that define CLIPS templates or UDFs.
     ///
     /// # Errors
     ///
-    /// Propagates any [`CoCoError`] returned by [`modules::CoCoModule::init`].
-    pub async fn with_module<M: modules::CoCoModule<D>>(self, module: M) -> Result<Self, CoCoError> {
-        module.init(self.clone()).await?;
-        Ok(self)
+    /// Returns [`CoCoError::Database`] if loading initial state fails, or
+    /// [`CoCoError::KnowledgeBase`] if hydrating the CLIPS environment fails.
+    pub async fn new(db: D) -> Result<Self, CoCoError> {
+        Self::builder(db).build().await
     }
 
     /// Subscribes to the live stream of [`CoCoEvent`] notifications.
@@ -453,6 +505,7 @@ impl error::Error for CoCoError {
         match self {
             Self::KnowledgeBase(err) => Some(err),
             Self::Database(err) => Some(err),
+            Self::Io(err) => Some(err),
             _ => None,
         }
     }
