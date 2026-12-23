@@ -1,9 +1,9 @@
 [package]
 name = "coco-reasoner"
-version = "0.3.7"
+version = "0.3.8"
 authors = ["Riccardo De Benedictis"]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Combined deduCtiOn and abduCtiOn (CoCo) reasoner is a dual-process inspired cognitive architecture built in Rust"
 readme = "README.md"
 repository = "https://github.com/pstlab/CoCo"
