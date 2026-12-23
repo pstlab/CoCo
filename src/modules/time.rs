@@ -219,7 +219,7 @@ async fn run_timer_loop(kb: KnowledgeBase, mut cmd_rx: mpsc::UnboundedReceiver<T
                         let now = Instant::now();
                         let due: Vec<String> = timers
                             .iter()
-                            .filter(|&(id, &dl)| (dl <= now)).map(|(id, &dl)| id.clone())
+                            .filter(|&(_id, &dl)| dl <= now).map(|(id, &_dl)| id.clone())
                             .collect();
 
                         for id in due {
