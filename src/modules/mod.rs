@@ -6,6 +6,8 @@ pub mod fcm;
 pub mod mqtt;
 #[cfg(feature = "time")]
 pub mod time;
+#[cfg(feature = "ollama")]
+pub mod ollama;
 
 pub trait CoCoModule<D: Database>: Sized + Send + 'static {
     /// Called before persisted rules are loaded into CLIPS.

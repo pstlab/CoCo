@@ -3,6 +3,8 @@ use axum::Router;
 use coco::modules::fcm;
 #[cfg(feature = "mqtt")]
 use coco::modules::mqtt;
+#[cfg(feature = "ollama")]
+use coco::modules::ollama;
 #[cfg(feature = "time")]
 use coco::modules::time;
 use coco::{
@@ -43,6 +45,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     } else {
         warn!("FCM_PROJECT_ID not set, skipping FCM module initialization");
         (builder, None)
+    };
+
+    #[cfg(feature = "ollama")]
+    let builder = if env::var("OLLAMA_URL").is_ok() || env::var("OLLAMA_HOST").is_ok() {
+        builder.with_module(ollama::OllamaModule::from_env()).await?
+    } else {
+        warn!("OLLAMA_URL/OLLAMA_HOST not set, skipping Ollama module initialization");
+        builder
     };
 
     let coco = builder.build().await?;

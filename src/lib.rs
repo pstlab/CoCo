@@ -25,6 +25,7 @@
 //! | `mqtt` | No | Enables the bidirectional MQTT v5 integration module (`modules::mqtt`). |
 //! | `fcm` | No | Enables Firebase Cloud Messaging push notifications (`modules::fcm`, implies `server`). |
 //! | `time` | No | Enables the calendarial clock and event-driven timer module (`modules::time`). |
+//! | `ollama` | No | Enables local LLM tool-calling integration via Ollama (`modules::ollama`). |
 //! | `cli` | No | Enables the standalone `coco-server` binary (`mongodb` + `server` + tracing subscriber). |
 //!
 //! # Example
