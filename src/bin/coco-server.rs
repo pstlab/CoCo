@@ -3,6 +3,8 @@ use axum::Router;
 use coco::modules::fcm;
 #[cfg(feature = "mqtt")]
 use coco::modules::mqtt;
+#[cfg(feature = "time")]
+use coco::modules::time;
 use coco::{
     CoCo,
     db::mongodb::MongoDB,
@@ -11,10 +13,9 @@ use coco::{
         auth::{JwtConfig, mongodb::MongoAuth},
     },
 };
-use std::error::Error;
-use std::{env, path};
+use std::{env, error::Error, path::Path};
 use tower_http::services::ServeDir;
-use tracing::warn;
+use tracing::{info, warn};
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[tokio::main]
@@ -22,35 +23,37 @@ async fn main() -> Result<(), Box<dyn Error>> {
     fmt().with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))).init();
 
     let db = MongoDB::from_env().await?;
-    let coco = CoCo::new(db.clone()).await?;
+    let builder = CoCo::builder(db.clone());
+
+    #[cfg(feature = "time")]
+    let builder = builder.with_module(time::TimeModule::default()).await?;
+
     #[cfg(feature = "mqtt")]
-    let coco = if env::var("MQTT_BROKER").is_ok() {
-        coco.with_module(mqtt::MqttModule::from_env()).await?
+    let builder = if env::var("MQTT_BROKER").is_ok() {
+        builder.with_module(mqtt::MqttModule::from_env()).await?
     } else {
         warn!("MQTT_BROKER not set, skipping MQTT module initialization");
-        coco
+        builder
     };
+
     #[cfg(feature = "fcm")]
-    let fcm = if env::var("FCM_PROJECT_ID").is_ok() {
+    let (builder, fcm) = if env::var("FCM_PROJECT_ID").is_ok() {
         let module = fcm::FcmModule::from_env(db.clone())?;
-        Some(module)
+        (builder.with_module(module.clone()).await?, Some(module))
     } else {
         warn!("FCM_PROJECT_ID not set, skipping FCM module initialization");
-        None
+        (builder, None)
     };
-    #[cfg(feature = "fcm")]
-    let coco = match fcm.clone() {
-        Some(module) => coco.with_module(module).await?,
-        None => coco,
-    };
+
+    let coco = builder.build().await?;
     let auth = MongoAuth::from_env().await?;
     let jwt = jwt_from_env()?;
 
     let server = CoCoServer::new(coco.clone(), auth, jwt);
 
     let server = match env::var("COCO_STATIC_DIR") {
-        Ok(dir) if path::Path::new(&dir).is_dir() => {
-            tracing::info!("Serving static web UI from '{dir}'");
+        Ok(dir) if Path::new(&dir).is_dir() => {
+            info!("Serving static web UI from '{dir}'");
             server.merge_public(Router::new().fallback_service(ServeDir::new(dir)))
         }
         Ok(dir) => {
@@ -80,7 +83,7 @@ fn jwt_from_env() -> Result<JwtConfig, Box<dyn Error>> {
     let secret = match env::var("JWT_SECRET") {
         Ok(s) => s,
         Err(_) => {
-            tracing::warn!("JWT_SECRET not set, falling back to insecure default secret");
+            warn!("JWT_SECRET not set, falling back to insecure default secret");
             "default_secret".to_owned()
         }
     };

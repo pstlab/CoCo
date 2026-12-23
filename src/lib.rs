@@ -24,6 +24,7 @@
 //! | `server` | No | Enables the Axum HTTP/WebSocket server with JWT authentication and hierarchical RBAC. |
 //! | `mqtt` | No | Enables the bidirectional MQTT v5 integration module (`modules::mqtt`). |
 //! | `fcm` | No | Enables Firebase Cloud Messaging push notifications (`modules::fcm`, implies `server`). |
+//! | `time` | No | Enables the calendarial clock and event-driven timer module (`modules::time`). |
 //! | `cli` | No | Enables the standalone `coco-server` binary (`mongodb` + `server` + tracing subscriber). |
 //!
 //! # Example
@@ -53,7 +54,7 @@
 use crate::{
     db::{Database, DatabaseError},
     kb::{KnowledgeBase, KnowledgeBaseError, KnowledgeBaseEvent},
-    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue},
+    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue, sort_classes_topologically},
 };
 use clips::{ClipsValue, Type, UDFContext, UdfEnv};
 use jiff::Timestamp;
@@ -126,7 +127,7 @@ impl<D: Database> CoCoBuilder<D> {
         let Self { db, kb, mut kb_rx, inits } = self;
         let (event_tx, _) = broadcast::channel(256);
 
-        let classes = db.get_classes().await?;
+        let classes = sort_classes_topologically(db.get_classes().await?, &HashSet::new())?;
         let mut class_map = HashMap::with_capacity(classes.len());
         for class in classes {
             class_map.insert(class.name.clone(), class.clone());

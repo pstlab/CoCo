@@ -507,6 +507,70 @@ pub(super) fn resolve_hierarchy<'a>(classes: &HashSet<String>, registry: &'a Has
     Ok(result)
 }
 
+/// Sorts `classes` in topological order so every parent appears before its
+/// subclasses, treating names in `existing` as already defined.
+///
+/// # Errors
+///
+/// Returns [`CoCoError::InvalidValue`] if `classes` contains duplicate class
+/// names, a self-inheriting class, a reference to a parent absent from both
+/// `existing` and `classes`, or an inheritance cycle.
+pub fn sort_classes_topologically(classes: Vec<CoCoClass>, existing: &HashSet<String>) -> Result<Vec<CoCoClass>, CoCoError> {
+    let n = classes.len();
+    let mut in_degree = vec![0usize; n];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+    {
+        let mut index_by_name: HashMap<&str, usize> = HashMap::with_capacity(n);
+        for (idx, class) in classes.iter().enumerate() {
+            if index_by_name.insert(class.name.as_str(), idx).is_some() {
+                return Err(CoCoError::InvalidValue(format!("Duplicate class '{}'", class.name)));
+            }
+        }
+
+        for (idx, class) in classes.iter().enumerate() {
+            let Some(parents) = &class.parents else {
+                continue;
+            };
+            for parent in parents {
+                if parent == &class.name {
+                    return Err(CoCoError::InvalidValue(format!("Class '{}' cannot inherit from itself", class.name)));
+                }
+                if existing.contains(parent) {
+                    continue;
+                }
+                let Some(&parent_idx) = index_by_name.get(parent.as_str()) else {
+                    return Err(CoCoError::InvalidValue(format!("Class '{}' references unknown parent '{}'", class.name, parent)));
+                };
+                in_degree[idx] += 1;
+                dependents[parent_idx].push(idx);
+            }
+        }
+    }
+
+    let mut queue: VecDeque<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
+    let mut slots: Vec<Option<CoCoClass>> = classes.into_iter().map(Some).collect();
+    let mut sorted = Vec::with_capacity(n);
+
+    while let Some(idx) = queue.pop_front() {
+        sorted.push(slots[idx].take().expect("class visited at most once"));
+        for &dep in &dependents[idx] {
+            in_degree[dep] -= 1;
+            if in_degree[dep] == 0 {
+                queue.push_back(dep);
+            }
+        }
+    }
+
+    if sorted.len() != n {
+        let mut remaining: Vec<&str> = slots.iter().flatten().map(|c| c.name.as_str()).collect();
+        remaining.sort_unstable();
+        return Err(CoCoError::InvalidValue(format!("Cyclic class inheritance involving: {}", remaining.join(", "))));
+    }
+
+    Ok(sorted)
+}
+
 /// Converts a single JSON value into a [`CoCoValue`] according to `property`
 /// and validates any type-specific constraints (numeric `min`/`max` bounds or
 /// `allowed_values` symbol sets).
@@ -718,5 +782,45 @@ mod tests {
 
         let err = object_from_json(&json!({"classes": []}), &classes).unwrap_err();
         assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("'classes'")));
+    }
+
+    fn bare_class(name: &str, parents: &[&str]) -> CoCoClass {
+        CoCoClass {
+            name: name.to_owned(),
+            description: None,
+            parents: (!parents.is_empty()).then(|| parents.iter().map(|&p| p.to_owned()).collect()),
+            static_properties: None,
+            dynamic_properties: None,
+        }
+    }
+
+    #[test]
+    fn topological_sort_orders_diamond_hierarchy_and_respects_existing() {
+        let input = vec![bare_class("D", &["B", "C"]), bare_class("B", &["A"]), bare_class("C", &["A"]), bare_class("A", &["External"])];
+        let existing = HashSet::from(["External".to_owned()]);
+        let sorted = sort_classes_topologically(input, &existing).unwrap();
+        let pos = |name: &str| sorted.iter().position(|c| c.name == name).unwrap();
+
+        assert!(pos("A") < pos("B"));
+        assert!(pos("A") < pos("C"));
+        assert!(pos("B") < pos("D"));
+        assert!(pos("C") < pos("D"));
+    }
+
+    #[test]
+    fn topological_sort_rejects_unknown_self_duplicate_and_cyclic_parents() {
+        let empty = HashSet::new();
+
+        let err = sort_classes_topologically(vec![bare_class("Child", &["Missing"])], &empty).unwrap_err();
+        assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("unknown parent 'Missing'")));
+
+        let err = sort_classes_topologically(vec![bare_class("A", &["A"])], &empty).unwrap_err();
+        assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("cannot inherit from itself")));
+
+        let err = sort_classes_topologically(vec![bare_class("A", &[]), bare_class("A", &[])], &empty).unwrap_err();
+        assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("Duplicate class 'A'")));
+
+        let err = sort_classes_topologically(vec![bare_class("Root", &[]), bare_class("A", &["B"]), bare_class("B", &["A"])], &empty).unwrap_err();
+        assert!(matches!(err, CoCoError::InvalidValue(msg) if msg.contains("Cyclic class inheritance") && msg.contains("A, B")));
     }
 }

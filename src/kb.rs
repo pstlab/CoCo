@@ -82,7 +82,7 @@ use clips::{ClipsError, ClipsValue, Env, Environment, Fact, FactBuilder, FactMod
 use jiff::Timestamp;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 use tokio::sync::{mpsc, oneshot};
@@ -119,24 +119,36 @@ impl State {
     }
 
     fn create_class(&mut self, env: &mut Environment, class: CoCoClass) -> Result<(), KnowledgeBaseError> {
-        match self.classes.entry(class.name.clone()) {
-            Entry::Occupied(_) => Err(KnowledgeBaseError::ClassAlreadyExists(class.name)),
-            Entry::Vacant(e) => {
-                env.build(class_deftemplate(&class))?;
-                if let Some(static_props) = &class.static_properties {
-                    for (name, prop) in static_props {
-                        env.build(prop_deftemplate(&class, name, prop, true))?;
-                    }
+        if class.name.trim().is_empty() || class.name.chars().any(char::is_whitespace) {
+            return Err(KnowledgeBaseError::InvalidInput("Class 'name' cannot be empty or contain whitespace".to_owned()));
+        }
+        if self.classes.contains_key(&class.name) {
+            return Err(KnowledgeBaseError::ClassAlreadyExists(class.name));
+        }
+        if let Some(parents) = &class.parents {
+            for parent in parents {
+                if parent == &class.name {
+                    return Err(KnowledgeBaseError::InvalidInput(format!("Class '{}' cannot inherit from itself", class.name)));
                 }
-                if let Some(dynamic_props) = &class.dynamic_properties {
-                    for (name, prop) in dynamic_props {
-                        env.build(prop_deftemplate(&class, name, prop, false))?;
-                    }
+                if !self.classes.contains_key(parent) {
+                    return Err(KnowledgeBaseError::ClassNotFound(parent.clone()));
                 }
-                e.insert(class);
-                Ok(())
             }
         }
+
+        env.build(class_deftemplate(&class))?;
+        if let Some(static_props) = &class.static_properties {
+            for (name, prop) in static_props {
+                env.build(prop_deftemplate(&class, name, prop, true))?;
+            }
+        }
+        if let Some(dynamic_props) = &class.dynamic_properties {
+            for (name, prop) in dynamic_props {
+                env.build(prop_deftemplate(&class, name, prop, false))?;
+            }
+        }
+        self.classes.insert(class.name.clone(), class);
+        Ok(())
     }
 
     fn create_rule(&mut self, env: &mut Environment, rule: CoCoRule) -> Result<(), KnowledgeBaseError> {
@@ -511,8 +523,8 @@ impl KnowledgeBase {
     /// # Errors
     ///
     /// Returns [`KnowledgeBaseError::ClassAlreadyExists`] if a class with the
-    /// same name is already defined, or [`KnowledgeBaseError::ClipsError`] if
-    /// CLIPS rejects any generated template.
+    /// same name is already defined, [`KnowledgeBaseError::ClassNotFound`] if any parent class is unknown,
+    /// or [`KnowledgeBaseError::InvalidInput`] if the class name is empty or contains whitespace, or if a class inherits from itself.
     pub async fn create_class(&self, class: CoCoClass) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::CreateClass(class, reply)).await
     }

@@ -4,6 +4,7 @@ use crate::{CoCo, CoCoError, db::Database, kb::KnowledgeBase};
 pub mod fcm;
 #[cfg(feature = "mqtt")]
 pub mod mqtt;
+#[cfg(feature = "time")]
 pub mod time;
 
 pub trait CoCoModule<D: Database>: Send + 'static {
