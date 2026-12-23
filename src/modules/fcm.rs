@@ -7,8 +7,9 @@
 //!
 //! # CLIPS UDF
 //!
-//! Calling [`CoCo::with_module`] registers the `send-message` user-defined
-//! function in the CLIPS environment:
+//! Registering [`FcmModule`] via [`crate::CoCoBuilder::with_module`] registers
+//! the `send-message` user-defined function during setup (before persisted
+//! rules are compiled):
 //!
 //! ```text
 //! (send-message <object-id> <title> <message>)
@@ -52,13 +53,13 @@
 //! };
 //!
 //! async fn attach_fcm<D: Database, S: FcmTokenStore>(
-//!     coco: CoCo<D>,
+//!     db: D,
 //!     server: CoCoServer,
 //!     store: S,
 //! ) -> Result<(CoCo<D>, CoCoServer), CoCoError> {
 //!     let fcm = FcmModule::new("my-firebase-project", "/path/to/service-account.json", store);
+//!     let coco = CoCo::builder(db).with_module(fcm.clone()).await?.build().await?;
 //!     let router = fcm.router(coco.clone());
-//!     let coco = coco.with_module(fcm).await?;
 //!     let server = server.nest_protected("/fcm", router);
 //!     Ok((coco, server))
 //! }
@@ -137,8 +138,8 @@ impl FcmTokenStore for crate::db::mongodb::MongoDB {
 /// notifications from [`CoCo`] rules.
 ///
 /// Construct an instance with [`FcmModule::new`] or [`FcmModule::from_env`],
-/// register the `send-message` CLIPS UDF via [`CoCo::with_module`], and mount
-/// [`FcmModule::router`] on the HTTP server to expose token management
+/// register the `send-message` CLIPS UDF via [`crate::CoCoBuilder::with_module`],
+/// and mount [`FcmModule::router`] on the HTTP server to expose token management
 /// endpoints.
 #[derive(Clone)]
 pub struct FcmModule<S> {
@@ -270,10 +271,6 @@ impl<D: Database, S: FcmTokenStore> CoCoModule<D> for FcmModule<S> {
         })
         .await?;
 
-        Ok(())
-    }
-
-    async fn init(self, _coco: CoCo<D>) -> Result<(), CoCoError> {
         Ok(())
     }
 }

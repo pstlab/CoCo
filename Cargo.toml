@@ -20,7 +20,7 @@ name = "coco-server"
 required-features = ["cli"]
 
 [features]
-default = ["mongodb", "mqtt", "fcm", "time", "cli"]
+default = ["mongodb"]
 mongodb = ["dep:mongodb"]
 server = ["dep:axum", "dep:jsonwebtoken", "dep:argon2", "tokio/net"]
 mqtt = ["dep:rumqttc", "tokio/time"]

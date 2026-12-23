@@ -23,13 +23,13 @@
 //! ```no_run
 //! use coco::{CoCo, CoCoError, db::Database, modules::mqtt::MqttModule};
 //!
-//! async fn attach_mqtt<D: Database>(coco: CoCo<D>) -> Result<CoCo<D>, CoCoError> {
+//! async fn attach_mqtt<D: Database>(db: D) -> Result<CoCo<D>, CoCoError> {
 //!     let mqtt = MqttModule::new("localhost", 1883)
 //!         .with_client_id("coco-lab")
 //!         .with_topic_prefix("lab/coco")
 //!         .with_credentials("user", "password");
 //!
-//!     coco.with_module(mqtt).await
+//!     CoCo::builder(db).with_module(mqtt).await?.build().await
 //! }
 //! ```
 
@@ -51,7 +51,7 @@ use tracing::{error, info, trace, warn};
 ///
 /// Construct an instance with [`MqttModule::new`] or [`MqttModule::from_env`],
 /// customize it with the builder methods, and register it via
-/// [`CoCo::with_module`].
+/// [`crate::CoCoBuilder::with_module`].
 pub struct MqttModule {
     broker: String,
     port: u16,

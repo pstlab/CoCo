@@ -7,7 +7,7 @@ pub mod mqtt;
 #[cfg(feature = "time")]
 pub mod time;
 
-pub trait CoCoModule<D: Database>: Send + 'static {
+pub trait CoCoModule<D: Database>: Sized + Send + 'static {
     /// Called before persisted rules are loaded into CLIPS.
     /// Use this phase to register custom `deftemplate`s and UDFs.
     fn setup(&mut self, _kb: &KnowledgeBase) -> impl Future<Output = Result<(), CoCoError>> + Send {
@@ -16,5 +16,7 @@ pub trait CoCoModule<D: Database>: Send + 'static {
 
     /// Called after the database has been hydrated into CLIPS.
     /// Use this phase to spawn background tasks, subscribe to events, or seed data.
-    fn init(self, coco: CoCo<D>) -> impl Future<Output = Result<(), CoCoError>> + Send;
+    fn init(self, _coco: CoCo<D>) -> impl Future<Output = Result<(), CoCoError>> + Send {
+        async { Ok(()) }
+    }
 }
