@@ -1,6 +1,6 @@
 {
   "name": "@pstlab/coco-ui",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "UI components for the CoCo cognitive architecture built with Flick and Bootstrap",
   "main": "./dist/index.js",

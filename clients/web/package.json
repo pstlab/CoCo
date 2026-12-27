@@ -11,6 +11,6 @@
     "dev:playground": "npm run dev -w ui"
   },
   "devDependencies": {
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
