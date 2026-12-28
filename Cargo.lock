@@ -331,18 +331,18 @@ dependencies = [
 
 [[package]]
 name = "clips-rs"
-version = "0.1.8"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d29373275a312ea0972f8e95589f1efd7cc9c22e2f4bee1277d18c893eb435f1"
+checksum = "de27e00f5e0d512ee7c8fb7ffe76d726789fab0927e6d29f21e4a83f71037f36"
 dependencies = [
  "clips-rs-sys",
 ]
 
 [[package]]
 name = "clips-rs-sys"
-version = "0.1.8"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "409c69886891e68da8722e15bebbf609d76341011e0e175b1654142e166055cd"
+checksum = "5ea053769ed743cb646198f714d70eb68c370fbf80b394d1c58a742c28706464"
 dependencies = [
  "bindgen",
  "cc",
@@ -365,7 +365,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "coco-reasoner"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "argon2",
  "axum",
@@ -2982,9 +2982,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.55.0"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "bytes",
  "libc",

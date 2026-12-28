@@ -1,6 +1,6 @@
 [package]
 name = "coco-reasoner"
-version = "0.3.9"
+version = "0.3.10"
 authors = ["Riccardo De Benedictis"]
 edition = "2024"
 rust-version = "1.89"
@@ -37,8 +37,8 @@ cli = [
 ]
 
 [dependencies]
-tokio = { version = "1.55.0", features = ["rt", "sync"] }
-clips-rs = "0.1.8"
+tokio = { version = "1.55.1", features = ["rt", "sync"] }
+clips-rs = "0.1.9"
 jiff = { version = "1.1.1", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -62,7 +62,7 @@ yup-oauth2 = { version = "12.1.2", optional = true }
 tower-http = { version = "0.7.1", features = ["fs"], optional = true }
 
 [dev-dependencies]
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread"] }
 
 [package.metadata.docs.rs]
 all-features = true
