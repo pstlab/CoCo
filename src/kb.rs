@@ -298,6 +298,27 @@ impl State {
         self.ephemeral_facts.insert(key, fact);
         Ok(())
     }
+
+    fn retract_ephemeral_fact(&mut self, env: &mut Environment, key: &str) -> bool {
+        if let Some(fact) = self.ephemeral_facts.remove(key) {
+            let _ = env.retract_fact(fact);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn retract_ephemeral_facts_with_prefix(&mut self, env: &mut Environment, prefix: &str) -> usize {
+        let keys: Vec<String> = self.ephemeral_facts.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        let mut count = 0;
+        for key in keys {
+            if let Some(fact) = self.ephemeral_facts.remove(&key) {
+                let _ = env.retract_fact(fact);
+                count += 1;
+            }
+        }
+        count
+    }
 }
 
 /// Asynchronous handle to the embedded CLIPS knowledge-base actor.
@@ -492,6 +513,20 @@ impl KnowledgeBase {
                             let _ = env.run(-1);
                         }
                         let _ = reply.send(res);
+                    }
+                    KnowledgeBaseCommand::RetractEphemeralFact { key, reply } => {
+                        let removed = state.borrow_mut().retract_ephemeral_fact(&mut env, &key);
+                        if removed {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(removed);
+                    }
+                    KnowledgeBaseCommand::RetractEphemeralFactsWithPrefix { prefix, reply } => {
+                        let removed = state.borrow_mut().retract_ephemeral_facts_with_prefix(&mut env, &prefix);
+                        if removed > 0 {
+                            let _ = env.run(-1);
+                        }
+                        let _ = reply.send(removed);
                     }
                     KnowledgeBaseCommand::PulseEphemeralFact { template, slots, reply } => {
                         let _ = reply.send(pulse_ephemeral_fact(&mut env, &template, &slots));
@@ -691,32 +726,92 @@ impl KnowledgeBase {
     }
 
     /// Asserts or updates an in-memory, non-persisted fact identified by `key`
-    /// using `template` and `slots`, then runs the CLIPS agenda.
+    /// using `template` and `slots`, then runs the CLIPS agenda to completion.
     ///
-    /// If a fact for `key` already exists, it is modified in place; otherwise
-    /// a new fact is asserted. Ephemeral facts are never written to the
-    /// database and do not emit [`KnowledgeBaseEvent`]s.
+    /// If an ephemeral fact is already registered under `key`, it is modified
+    /// in place; otherwise a new fact is asserted and stored under `key` for
+    /// subsequent updates or retraction via [`KnowledgeBase::retract_ephemeral_fact`]
+    /// and [`KnowledgeBase::retract_ephemeral_facts_with_prefix`].
+    ///
+    /// Supported slot values are [`ClipsValue::Integer`], [`ClipsValue::Float`],
+    /// [`ClipsValue::String`], [`ClipsValue::Symbol`], and flat
+    /// [`ClipsValue::Multifield`]s containing those scalar variants. Ephemeral
+    /// facts are never written to the database and do not emit
+    /// [`KnowledgeBaseEvent`]s.
     ///
     /// # Errors
     ///
-    /// Returns [`KnowledgeBaseError::InvalidInput`] if a slot contains an
-    /// unsupported [`ClipsValue`] variant, or [`KnowledgeBaseError::ClipsError`]
-    /// if building/modifying the fact fails.
+    /// Returns [`KnowledgeBaseError::InvalidInput`] if a slot (or multifield
+    /// element) contains an unsupported [`ClipsValue`] variant,
+    /// [`KnowledgeBaseError::ClipsError`] if building or modifying the fact
+    /// fails (for example, unknown template or slot), or
+    /// [`KnowledgeBaseError::ChannelClosed`] if the background CLIPS actor has
+    /// stopped.
     pub async fn upsert_ephemeral_fact(&self, key: impl Into<String>, template: impl Into<String>, slots: HashMap<String, ClipsValue>) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::UpsertEphemeralFact { key: key.into(), template: template.into(), slots, reply }).await
+    }
+
+    /// Retracts the in-memory ephemeral fact previously registered under `key`,
+    /// if present, and returns whether a fact was removed.
+    ///
+    /// When a fact matching `key` exists, it is removed from the internal
+    /// ephemeral registry, retracted from CLIPS working memory, and the agenda
+    /// is run to completion (`env.run(-1)`). If no fact is registered under
+    /// `key`, this method is a no-op, skips running the agenda, and returns
+    /// `Ok(false)`.
+    ///
+    /// Retracting ephemeral facts does not modify persisted database state and
+    /// does not emit [`KnowledgeBaseEvent`]s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ChannelClosed`] if the background CLIPS
+    /// actor has stopped.
+    pub async fn retract_ephemeral_fact(&self, key: impl Into<String>) -> Result<bool, KnowledgeBaseError> {
+        self.ask(|reply| KnowledgeBaseCommand::RetractEphemeralFact { key: key.into(), reply }).await
+    }
+
+    /// Retracts all in-memory ephemeral facts whose keys start with `prefix`,
+    /// returning the number of removed facts.
+    ///
+    /// Intended for modules that namespace related ephemeral facts under a
+    /// shared key prefix (for example, `"planner-task:<name>:"`) and need to
+    /// clean them up atomically in a single actor turn. If at least one fact
+    /// is retracted, the CLIPS agenda is run once to completion (`env.run(-1)`)
+    /// after all matching facts have been removed; if no keys match, the agenda
+    /// is not run and `Ok(0)` is returned.
+    ///
+    /// Retracting ephemeral facts does not modify persisted database state and
+    /// does not emit [`KnowledgeBaseEvent`]s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KnowledgeBaseError::ChannelClosed`] if the background CLIPS
+    /// actor has stopped.
+    pub async fn retract_ephemeral_facts_with_prefix(&self, prefix: impl Into<String>) -> Result<usize, KnowledgeBaseError> {
+        self.ask(|reply| KnowledgeBaseCommand::RetractEphemeralFactsWithPrefix { prefix: prefix.into(), reply }).await
     }
 
     /// Asserts a transient, non-persisted fact using `template` and `slots`,
     /// runs the CLIPS agenda to completion, and immediately retracts the fact.
     ///
-    /// Useful for one-shot events (such as expired timers) that should trigger
-    /// matching rules once without remaining in working memory.
+    /// Useful for one-shot events (such as expired timers or per-tick task
+    /// requests) that should trigger matching rules once without remaining in
+    /// working memory or colliding with CLIPS refraction on subsequent firings.
+    ///
+    /// Supported slot values are [`ClipsValue::Integer`], [`ClipsValue::Float`],
+    /// [`ClipsValue::String`], [`ClipsValue::Symbol`], and flat
+    /// [`ClipsValue::Multifield`]s containing those scalar variants. Transient
+    /// facts are never written to the database and do not emit
+    /// [`KnowledgeBaseEvent`]s.
     ///
     /// # Errors
     ///
-    /// Returns [`KnowledgeBaseError::InvalidInput`] if a slot contains an
-    /// unsupported [`ClipsValue`] variant, or [`KnowledgeBaseError::ClipsError`]
-    /// if asserting the fact fails.
+    /// Returns [`KnowledgeBaseError::InvalidInput`] if a slot (or multifield
+    /// element) contains an unsupported [`ClipsValue`] variant,
+    /// [`KnowledgeBaseError::ClipsError`] if asserting the fact fails, or
+    /// [`KnowledgeBaseError::ChannelClosed`] if the background CLIPS actor has
+    /// stopped.
     pub async fn pulse_ephemeral_fact(&self, template: impl Into<String>, slots: HashMap<String, ClipsValue>) -> Result<(), KnowledgeBaseError> {
         self.ask_result(|reply| KnowledgeBaseCommand::PulseEphemeralFact { template: template.into(), slots, reply }).await
     }
@@ -1157,6 +1252,22 @@ fn set_clips_slots<S: SlotSetter>(mut setter: S, slots: &HashMap<String, ClipsVa
             ClipsValue::Float(f) => setter.put_float(slot, *f)?,
             ClipsValue::String(s) => setter.put_string(slot, s)?,
             ClipsValue::Symbol(s) => setter.put_symbol(slot, s)?,
+            ClipsValue::Multifield(items) => {
+                let mut bld = setter.multifield_builder(items.len())?;
+                for item in items {
+                    bld = match item {
+                        ClipsValue::Integer(i) => bld.put_int(*i),
+                        ClipsValue::Float(f) => bld.put_float(*f),
+                        ClipsValue::String(s) => bld.put_string(s)?,
+                        ClipsValue::Symbol(s) => bld.put_symbol(s)?,
+                        other => {
+                            return Err(KnowledgeBaseError::InvalidInput(format!("Unsupported nested value in ephemeral multifield slot '{slot}': {other:?}")));
+                        }
+                    };
+                }
+                let mf = bld.create();
+                setter.put_multifield(slot, &mf)?
+            }
             _ => {
                 return Err(KnowledgeBaseError::InvalidInput(format!("Unsupported ephemeral slot value for '{slot}': {val:?}")));
             }
@@ -1244,6 +1355,8 @@ enum KnowledgeBaseCommand {
     SetValuesFromJson(String, Value, Option<Timestamp>, oneshot::Sender<Result<(), CoCoError>>),
     BuildConstruct(String, oneshot::Sender<Result<(), KnowledgeBaseError>>),
     UpsertEphemeralFact { key: String, template: String, slots: HashMap<String, ClipsValue>, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> },
+    RetractEphemeralFact { key: String, reply: oneshot::Sender<bool> },
+    RetractEphemeralFactsWithPrefix { prefix: String, reply: oneshot::Sender<usize> },
     PulseEphemeralFact { template: String, slots: HashMap<String, ClipsValue>, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> },
     AddUdf { name: String, return_types: Vec<Type>, min_args: u16, max_args: u16, arg_types: Vec<Vec<Type>>, callback: UdfCallback, reply: oneshot::Sender<Result<(), KnowledgeBaseError>> },
 }
