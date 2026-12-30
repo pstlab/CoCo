@@ -20,7 +20,7 @@ name = "coco-server"
 required-features = ["cli"]
 
 [features]
-default = ["mongodb"]
+default = ["mongodb", "consonance"]
 mongodb = ["dep:mongodb"]
 consonance = ["dep:consonance", "dep:rug", "dep:semitone"]
 server = ["dep:axum", "dep:jsonwebtoken", "dep:argon2", "tokio/net"]

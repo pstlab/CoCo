@@ -73,6 +73,7 @@ pub mod db;
 pub mod kb;
 pub mod model;
 pub mod modules;
+pub mod planner;
 pub mod seed;
 #[cfg(feature = "server")]
 pub mod server;
