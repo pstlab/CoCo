@@ -55,7 +55,8 @@
 use crate::{
     db::{Database, DatabaseError},
     kb::{KnowledgeBase, KnowledgeBaseError, KnowledgeBaseEvent},
-    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue, sort_classes_topologically},
+    model::{CoCoClass, CoCoDomain, CoCoObject, CoCoRule, CoCoValue, TimedValue, sort_classes_topologically},
+    planner::{Planner, PlannerConfig, PlannerError, PlannerEvent, PlannerRuntime, PlannerSnapshot, PlannerSummary},
 };
 use clips::{ClipsValue, Type, UDFContext, UdfEnv};
 use jiff::Timestamp;
@@ -65,6 +66,8 @@ use std::{
     collections::{HashMap, HashSet},
     error, fmt, io,
     pin::Pin,
+    sync::Arc,
+    time::Duration,
 };
 use tokio::sync::{broadcast, mpsc};
 use tracing::error;
@@ -92,6 +95,8 @@ pub struct CoCoBuilder<D> {
     db: D,
     kb: KnowledgeBase,
     kb_rx: mpsc::UnboundedReceiver<KnowledgeBaseEvent>,
+    planners: HashMap<String, Arc<dyn Planner>>,
+    planner_config: PlannerConfig,
     inits: Vec<ModuleInit<D>>,
 }
 
@@ -100,34 +105,64 @@ impl<D: Database> CoCoBuilder<D> {
     /// [`KnowledgeBase`] actor.
     pub fn new(db: D) -> Self {
         let (kb, kb_rx) = KnowledgeBase::new();
-        Self { db, kb, kb_rx, inits: Vec::new() }
+        Self {
+            db,
+            kb,
+            kb_rx,
+            planners: HashMap::new(),
+            planner_config: PlannerConfig::default(),
+            inits: Vec::new(),
+        }
+    }
+
+    /// Registers a [`Planner`] backend under its [`Planner::kind`] identifier.
+    ///
+    /// Multiple backends (for example, `"riddle"` and `"pddl"`) can coexist in
+    /// the same [`CoCo`] instance and are dispatched automatically based on
+    /// [`CoCoDomain::kind`].
+    pub fn with_planner<P: Planner>(mut self, planner: P) -> Self {
+        self.planners.insert(planner.kind().to_owned(), Arc::new(planner));
+        self
+    }
+
+    /// Sets the wall-clock tick interval for executing planner instances
+    /// (default: 1 second).
+    pub fn with_planner_tick_interval(mut self, interval: Duration) -> Self {
+        self.planner_config.tick_interval = Some(interval);
+        self
+    }
+
+    /// Disables the automatic wall-clock planner timer so execution ticks are
+    /// driven explicitly via [`CoCo::tick_planners`].
+    pub fn with_manual_planner_clock(mut self) -> Self {
+        self.planner_config.tick_interval = None;
+        self
+    }
+
+    /// Sets an optional timeout applied to each planner `solve` and `replan` call.
+    pub fn with_planner_solve_timeout(mut self, timeout: Duration) -> Self {
+        self.planner_config.solve_timeout = Some(timeout);
+        self
     }
 
     /// Runs [`modules::CoCoModule::setup`] immediately against the knowledge
     /// base and schedules [`modules::CoCoModule::init`] to run after database
     /// hydration completes in [`CoCoBuilder::build`].
-    ///
-    /// # Errors
-    ///
-    /// Propagates any [`CoCoError`] returned by [`modules::CoCoModule::setup`].
     pub async fn with_module<M: modules::CoCoModule<D>>(mut self, mut module: M) -> Result<Self, CoCoError> {
         module.setup(&self.kb).await?;
         self.inits.push(Box::new(move |coco| Box::pin(module.init(coco))));
         Ok(self)
     }
 
-    /// Hydrates classes, objects, and rules from the database into CLIPS,
-    /// starts the background persistence/broadcast loop, and runs
+    /// Hydrates classes, objects, domains, and rules from the database, starts
+    /// the background persistence/event loops and planner coordinator, and runs
     /// [`modules::CoCoModule::init`] for every registered module in order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoCoError::Database`] if loading persisted state fails,
-    /// [`CoCoError::KnowledgeBase`] if hydrating CLIPS fails, or any
-    /// [`CoCoError`] returned by a module's `init`.
     pub async fn build(self) -> Result<CoCo<D>, CoCoError> {
-        let Self { db, kb, mut kb_rx, inits } = self;
+        let Self { db, kb, mut kb_rx, planners, planner_config, inits } = self;
         let (event_tx, _) = broadcast::channel(256);
+
+        // Register planner CLIPS templates & UDFs before persisted rules are compiled.
+        let planner_setup = PlannerRuntime::setup_kb(&kb).await?;
 
         let classes = sort_classes_topologically(db.get_classes().await?, &HashSet::new())?;
         let mut class_map = HashMap::with_capacity(classes.len());
@@ -139,6 +174,8 @@ impl<D: Database> CoCoBuilder<D> {
         for object in db.get_objects(&class_map).await? {
             kb.create_object(object).await?;
         }
+
+        let domains = db.get_domains().await?;
 
         for rule in db.get_rules().await? {
             kb.create_rule(rule).await?;
@@ -171,14 +208,25 @@ impl<D: Database> CoCoBuilder<D> {
             }
         });
 
-        let coco = CoCo { kb, db, event_tx };
+        let (planner, mut planner_rx) = PlannerRuntime::start(kb.clone(), planners, domains, planner_config, planner_setup);
+        let planner_tx = event_tx.clone();
+        tokio::spawn(async move {
+            while let Some(event) = planner_rx.recv().await {
+                match event {
+                    PlannerEvent::Updated(planner) => {
+                        let _ = planner_tx.send(CoCoEvent::PlannerUpdated { planner });
+                    }
+                }
+            }
+        });
+
+        let coco = CoCo { kb, db, planner, event_tx };
         for init in inits {
             init(coco.clone()).await?;
         }
         Ok(coco)
     }
 }
-
 /// Main handle to a running CoCo reasoner instance.
 ///
 /// `CoCo` wraps the asynchronous [`KnowledgeBase`] actor, the backing
@@ -189,6 +237,7 @@ impl<D: Database> CoCoBuilder<D> {
 pub struct CoCo<D> {
     kb: KnowledgeBase,
     db: D,
+    planner: PlannerRuntime,
     event_tx: broadcast::Sender<CoCoEvent>,
 }
 
@@ -275,6 +324,64 @@ impl<D: Database> CoCo<D> {
     /// Returns [`CoCoError::KnowledgeBase`] if no rule with `name` exists.
     pub async fn get_rule(&self, name: String) -> Result<CoCoRule, CoCoError> {
         Ok(self.kb.get_rule(name).await?)
+    }
+
+    /// Validates a new [`CoCoDomain`] against the registered [`Planner`] for
+    /// its [`CoCoDomain::kind`], persists it to the database, registers it in
+    /// the planning runtime, and broadcasts [`CoCoEvent::DomainCreated`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::InvalidValue`] if `domain.name` is empty or
+    /// contains whitespace, [`CoCoError::Planner`] if no backend is registered
+    /// for `domain.kind` or validation/registration fails, or
+    /// [`CoCoError::Database`] if persistence fails.
+    pub async fn create_domain(&self, domain: CoCoDomain) -> Result<(), CoCoError> {
+        if domain.name.trim().is_empty() || domain.name.chars().any(char::is_whitespace) {
+            return Err(CoCoError::InvalidValue("Domain 'name' cannot be empty or contain whitespace".to_owned()));
+        }
+        self.planner.validate_domain(&domain).await?;
+        self.db.create_domain(&domain).await?;
+        self.planner.register_domain(domain.clone()).await?;
+        let _ = self.event_tx.send(CoCoEvent::DomainCreated { domain });
+        Ok(())
+    }
+
+    /// Returns all planning domains currently registered in the runtime.
+    pub async fn get_domains(&self) -> Result<Vec<CoCoDomain>, CoCoError> {
+        Ok(self.planner.get_domains().await?)
+    }
+
+    /// Retrieves a single planning domain by `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::Planner`] (`DomainNotFound`) if no domain with
+    /// `name` exists.
+    pub async fn get_domain(&self, name: String) -> Result<CoCoDomain, CoCoError> {
+        Ok(self.planner.get_domain(name).await?)
+    }
+
+    /// Returns summaries of all live planner instances.
+    pub async fn get_planners(&self) -> Result<Vec<PlannerSummary>, CoCoError> {
+        Ok(self.planner.get_planners().await?)
+    }
+
+    /// Retrieves the current state and latest JSON snapshot of the live planner
+    /// instance identified by `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoCoError::Planner`] (`PlannerNotFound`) if no live planner
+    /// with `name` exists.
+    pub async fn get_planner(&self, name: String) -> Result<PlannerSnapshot, CoCoError> {
+        Ok(self.planner.get_planner(name).await?)
+    }
+
+    /// Advances the local clock of all executing planner instances by one tick
+    /// and waits until dispatching for that tick completes.
+    pub async fn tick_planners(&self) -> Result<(), CoCoError> {
+        Ok(self.planner.tick().await?)
     }
 
     /// Parses and validates a raw JSON object payload against the current class
@@ -458,6 +565,8 @@ pub enum CoCoEvent {
     ClassCreated { class: CoCoClass },
     /// A new CLIPS rule was registered.
     RuleCreated { rule: CoCoRule },
+    /// A new planning domain was registered.
+    DomainCreated { domain: CoCoDomain },
     /// A new object instance was created.
     ObjectCreated { object: CoCoObject },
     /// An additional class was attached to an existing object.
@@ -466,6 +575,8 @@ pub enum CoCoEvent {
     PropertiesUpdated { object_id: String, properties: HashMap<String, CoCoValue> },
     /// One or more dynamic property values of an object were recorded.
     ValuesUpdated { object_id: String, values: HashMap<String, CoCoValue>, timestamp: Timestamp },
+    /// A live planner instance changed state or updated its plan snapshot.
+    PlannerUpdated { planner: PlannerSnapshot },
 }
 
 /// Top-level error type returned by [`CoCo`] operations.
@@ -477,6 +588,8 @@ pub enum CoCoError {
     InvalidValue(String),
     /// An error originated from the CLIPS [`KnowledgeBase`].
     KnowledgeBase(KnowledgeBaseError),
+    /// An error originated from the [`planner`] subsystem.
+    Planner(PlannerError),
     /// An error originated from the [`Database`] backend.
     Database(DatabaseError),
     /// An error originated while initializing or running a [`modules::CoCoModule`].
@@ -485,15 +598,21 @@ pub enum CoCoError {
     Io(io::Error),
 }
 
-impl From<DatabaseError> for CoCoError {
-    fn from(err: DatabaseError) -> Self {
-        Self::Database(err)
-    }
-}
-
 impl From<KnowledgeBaseError> for CoCoError {
     fn from(err: KnowledgeBaseError) -> Self {
         Self::KnowledgeBase(err)
+    }
+}
+
+impl From<PlannerError> for CoCoError {
+    fn from(err: PlannerError) -> Self {
+        Self::Planner(err)
+    }
+}
+
+impl From<DatabaseError> for CoCoError {
+    fn from(err: DatabaseError) -> Self {
+        Self::Database(err)
     }
 }
 
@@ -507,6 +626,7 @@ impl error::Error for CoCoError {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::KnowledgeBase(err) => Some(err),
+            Self::Planner(err) => Some(err),
             Self::Database(err) => Some(err),
             Self::Io(err) => Some(err),
             _ => None,
@@ -520,6 +640,7 @@ impl fmt::Display for CoCoError {
             CoCoError::JsonParse(msg) => write!(f, "JSON parse error: {msg}"),
             CoCoError::InvalidValue(msg) => write!(f, "Invalid value: {msg}"),
             CoCoError::KnowledgeBase(err) => write!(f, "Knowledge base error: {err}"),
+            CoCoError::Planner(err) => write!(f, "Planner error: {err}"),
             CoCoError::Module(msg) => write!(f, "Module error: {msg}"),
             CoCoError::Database(err) => write!(f, "Database error: {err}"),
             CoCoError::Io(err) => write!(f, "I/O error: {err}"),

@@ -1,7 +1,8 @@
 use crate::{
     CoCo, CoCoEvent,
     db::Database,
-    model::{CoCoClass, CoCoObject, CoCoRule, TimedValue, resolve_hierarchy},
+    model::{CoCoClass, CoCoDomain, CoCoObject, CoCoRule, TimedValue, resolve_hierarchy},
+    planner::{PlannerSnapshot, PlannerSummary},
     server::{
         auth::{Access, Claims, Role, Scope},
         error::ServerError,
@@ -107,7 +108,7 @@ impl Caller {
 
     pub async fn can_receive<D: Database>(&self, coco: &CoCo<D>, event: &CoCoEvent) -> bool {
         match event {
-            CoCoEvent::ClassCreated { .. } | CoCoEvent::RuleCreated { .. } => true,
+            CoCoEvent::ClassCreated { .. } | CoCoEvent::RuleCreated { .. } | CoCoEvent::DomainCreated { .. } | CoCoEvent::PlannerUpdated { .. } => true,
             CoCoEvent::ObjectCreated { object } => self.require_read(coco, object).await.is_ok(),
             CoCoEvent::ClassAddedToObject { object_id, .. } | CoCoEvent::PropertiesUpdated { object_id, .. } | CoCoEvent::ValuesUpdated { object_id, .. } => {
                 if self.0.can_read(object_id, &HashSet::new()) {
@@ -180,6 +181,10 @@ where
         .route("/classes/{name}", get(get_class::<D>))
         .route("/rules", get(get_rules::<D>).post(create_rule::<D>))
         .route("/rules/{name}", get(get_rule::<D>))
+        .route("/domains", get(get_domains::<D>).post(create_domain::<D>))
+        .route("/domains/{name}", get(get_domain::<D>))
+        .route("/planners", get(get_planners::<D>))
+        .route("/planners/{name}", get(get_planner::<D>))
         .route("/objects", get(get_objects::<D>).post(create_object::<D>))
         .route("/objects/{id}", get(get_object::<D>).patch(set_values::<D>))
         .route("/objects/{id}/history", get(get_object_history::<D>))
@@ -212,6 +217,28 @@ async fn create_rule<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, J
 
 async fn get_rule<D: Database>(State(coco): State<CoCo<D>>, Path(name): Path<String>) -> Result<Json<CoCoRule>, ServerError> {
     Ok(Json(coco.get_rule(name).await?))
+}
+
+async fn get_domains<D: Database>(State(coco): State<CoCo<D>>) -> Result<Json<Vec<CoCoDomain>>, ServerError> {
+    Ok(Json(coco.get_domains().await?))
+}
+
+async fn create_domain<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Json(domain): Json<CoCoDomain>) -> Result<StatusCode, ServerError> {
+    caller.require_admin()?;
+    coco.create_domain(domain).await?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn get_domain<D: Database>(State(coco): State<CoCo<D>>, Path(name): Path<String>) -> Result<Json<CoCoDomain>, ServerError> {
+    Ok(Json(coco.get_domain(name).await?))
+}
+
+async fn get_planners<D: Database>(State(coco): State<CoCo<D>>) -> Result<Json<Vec<PlannerSummary>>, ServerError> {
+    Ok(Json(coco.get_planners().await?))
+}
+
+async fn get_planner<D: Database>(State(coco): State<CoCo<D>>, Path(name): Path<String>) -> Result<Json<PlannerSnapshot>, ServerError> {
+    Ok(Json(coco.get_planner(name).await?))
 }
 
 async fn get_objects<D: Database>(caller: Caller, State(coco): State<CoCo<D>>, Query(query): Query<ObjectsQuery>) -> Result<Json<Vec<CoCoObject>>, ServerError> {

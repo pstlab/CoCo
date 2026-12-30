@@ -1,4 +1,4 @@
-use crate::{CoCoError, db::DatabaseError, kb::KnowledgeBaseError};
+use crate::{CoCoError, db::DatabaseError, kb::KnowledgeBaseError, planner::PlannerError};
 use axum::{
     Json,
     http::StatusCode,
@@ -37,6 +37,14 @@ impl IntoResponse for CoCoError {
                 KnowledgeBaseError::InvalidInput(_) => StatusCode::BAD_REQUEST,
                 KnowledgeBaseError::ClipsError(_) => StatusCode::UNPROCESSABLE_ENTITY,
                 KnowledgeBaseError::ChannelClosed => StatusCode::INTERNAL_SERVER_ERROR,
+            },
+            CoCoError::Planner(err) => match err {
+                PlannerError::DomainNotFound(_) | PlannerError::PlannerNotFound(_) => StatusCode::NOT_FOUND,
+                PlannerError::DomainAlreadyExists(_) => StatusCode::CONFLICT,
+                PlannerError::UnknownKind(_) => StatusCode::BAD_REQUEST,
+                PlannerError::InvalidDomain(_) | PlannerError::InvalidProblem(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                PlannerError::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                PlannerError::Inconsistent | PlannerError::Cancelled | PlannerError::Execution(_) | PlannerError::ChannelClosed => StatusCode::INTERNAL_SERVER_ERROR,
             },
             CoCoError::Database(err) => match err {
                 DatabaseError::NotFound(_) => StatusCode::NOT_FOUND,

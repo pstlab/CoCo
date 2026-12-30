@@ -10,7 +10,7 @@
 //!
 //! | Topic | Direction | Payload |
 //! | :--- | :--- | :--- |
-//! | `{prefix}/events` | Outbound | JSON-serialized [`CoCoEvent`] for schema/lifecycle events (`class-created`, `rule-created`, `object-created`, `class-added-to-object`). |
+//! | `{prefix}/events` | Outbound | JSON-serialized [`CoCoEvent`] for schema/lifecycle events (`class-created`, `rule-created`, `domain-created`, `object-created`, `class-added-to-object`, `planner-updated`). |
 //! | `{prefix}/{object_id}/static` | Bidirectional | JSON object mapping static property names to values. |
 //! | `{prefix}/{object_id}/dynamic` | Bidirectional | JSON object `{"values": { ... }, "timestamp": ...}`. On inbound messages, `timestamp` is optional and accepts either an RFC 3339 string or Unix epoch seconds. |
 //!
@@ -159,7 +159,7 @@ impl<D: Database> CoCoModule<D> for MqttModule {
                 match rx.recv().await {
                     Ok(event) => {
                         let (topic, payload) = match &event {
-                            CoCoEvent::ClassCreated { .. } | CoCoEvent::RuleCreated { .. } | CoCoEvent::ObjectCreated { .. } | CoCoEvent::ClassAddedToObject { .. } => (events_topic.clone(), serde_json::to_string(&event)),
+                            CoCoEvent::ClassCreated { .. } | CoCoEvent::RuleCreated { .. } | CoCoEvent::DomainCreated { .. } | CoCoEvent::ObjectCreated { .. } | CoCoEvent::ClassAddedToObject { .. } | CoCoEvent::PlannerUpdated { .. } => (events_topic.clone(), serde_json::to_string(&event)),
                             CoCoEvent::PropertiesUpdated { object_id, properties } => (format!("{pub_prefix}/{object_id}/static"), serde_json::to_string(properties)),
                             CoCoEvent::ValuesUpdated { object_id, values, timestamp } => {
                                 let msg = json!({ "values": values, "timestamp": timestamp });
