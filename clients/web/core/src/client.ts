@@ -1,6 +1,6 @@
 import { AuthClient } from "./auth.js";
 import { HttpClient, type HttpClientOptions } from "./http.js";
-import type { CoCoClass, CoCoObject, CoCoRule, CoCoValue, NewCoCoObject, ObjectHistory, } from "./types.js";
+import type { CoCoClass, CoCoDomain, CoCoObject, CoCoRule, CoCoValue, NewCoCoObject, ObjectHistory, PlannerSnapshot, PlannerSummary, } from "./types.js";
 import { CoCoWebSocket, type WebSocketOptions } from "./ws.js";
 
 export interface CoCoClientOptions extends HttpClientOptions {
@@ -50,6 +50,30 @@ export class CoCoClient {
 
   createRule(rule: CoCoRule): Promise<void> {
     return this.http.request<void>("POST", "/rules", { body: rule });
+  }
+
+  // ---- Domains ----
+
+  getDomains(): Promise<CoCoDomain[]> {
+    return this.http.request<CoCoDomain[]>("GET", "/domains");
+  }
+
+  getDomain(name: string): Promise<CoCoDomain> {
+    return this.http.request<CoCoDomain>("GET", `/domains/${encodeURIComponent(name)}`);
+  }
+
+  createDomain(domain: CoCoDomain): Promise<void> {
+    return this.http.request<void>("POST", "/domains", { body: domain });
+  }
+
+  // ---- Planners ----
+
+  getPlanners(): Promise<PlannerSummary[]> {
+    return this.http.request<PlannerSummary[]>("GET", "/planners");
+  }
+
+  getPlanner(name: string): Promise<PlannerSnapshot> {
+    return this.http.request<PlannerSnapshot>("GET", `/planners/${encodeURIComponent(name)}`);
   }
 
   // ---- Objects, Values & History ----

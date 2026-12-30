@@ -1,5 +1,5 @@
 import type { CoCoClient } from "./client.js";
-import type { CoCoClass, CoCoEvent, CoCoObject, CoCoRule, Role } from "./types.js";
+import type { CoCoClass, CoCoDomain, CoCoEvent, CoCoObject, CoCoRule, PlannerSnapshot, Role } from "./types.js";
 
 export interface SessionClaims {
   sub: string;
@@ -14,6 +14,8 @@ export type StoreListener = () => void;
 export class CoCoStore {
   readonly classes = new Map<string, CoCoClass>();
   readonly rules = new Map<string, CoCoRule>();
+  readonly domains = new Map<string, CoCoDomain>();
+  readonly planners = new Map<string, PlannerSnapshot>();
   readonly objects = new Map<string, CoCoObject>();
 
   connected = false;
@@ -81,6 +83,8 @@ export class CoCoStore {
     this.client.auth.logout();
     this.classes.clear();
     this.rules.clear();
+    this.domains.clear();
+    this.planners.clear();
     this.objects.clear();
     this.claims = null;
     this.username = null;
@@ -110,11 +114,17 @@ export class CoCoStore {
   }
 
   private async fetchSnapshot(gen: number): Promise<void> {
-    const [classes, rules, objects] = await Promise.all([
+    const [classes, rules, domains, objects, summaries] = await Promise.all([
       this.client.getClasses(),
       this.client.getRules(),
+      this.client.getDomains(),
       this.client.getObjects(),
+      this.client.getPlanners(),
     ]);
+
+    const snapshots = await Promise.all(
+      summaries.map((s) => this.client.getPlanner(s.name).catch((): PlannerSnapshot => s)),
+    );
 
     if (gen !== this.sessionGen) return;
 
@@ -123,6 +133,12 @@ export class CoCoStore {
 
     this.rules.clear();
     for (const r of rules) this.rules.set(r.name, r);
+
+    this.domains.clear();
+    for (const d of domains) this.domains.set(d.name, d);
+
+    this.planners.clear();
+    for (const p of snapshots) this.planners.set(p.name, p);
 
     this.objects.clear();
     for (const o of objects) this.objects.set(o.id, o);
@@ -138,26 +154,29 @@ export class CoCoStore {
       case "rule-created":
         this.rules.set(ev.rule.name, ev.rule);
         break;
+      case "domain-created":
+        this.domains.set(ev.domain.name, ev.domain);
+        break;
+      case "planner-updated": {
+        const prev = this.planners.get(ev.planner.name);
+        const plan = ev.planner.plan !== undefined ? ev.planner.plan : ev.planner.state === "replanning" ? prev?.plan : undefined;
+        this.planners.set(ev.planner.name, plan !== undefined ? { ...ev.planner, plan } : ev.planner,);
+        break;
+      }
       case "object-created":
         this.objects.set(ev.object.id, ev.object);
         break;
       case "class-added-to-object": {
         const obj = this.objects.get(ev.object_id);
         if (obj && !obj.classes.includes(ev.class_name)) {
-          this.objects.set(ev.object_id, {
-            ...obj,
-            classes: [...obj.classes, ev.class_name],
-          });
+          this.objects.set(ev.object_id, { ...obj, classes: [...obj.classes, ev.class_name], });
         }
         break;
       }
       case "properties-updated": {
         const obj = this.objects.get(ev.object_id);
         if (obj) {
-          this.objects.set(ev.object_id, {
-            ...obj,
-            properties: { ...obj.properties, ...ev.properties },
-          });
+          this.objects.set(ev.object_id, { ...obj, properties: { ...obj.properties, ...ev.properties }, });
         }
         break;
       }

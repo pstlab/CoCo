@@ -24,6 +24,42 @@ export interface CoCoClass {
   dynamic_properties?: Record<string, CoCoProperty> | null;
 }
 
+export interface CoCoRule {
+  name: string;
+  content: string;
+}
+
+export interface CoCoDomain {
+  name: string;
+  description?: string;
+  kind: string;
+  content: string;
+  predicates?: string[];
+}
+
+export type PlannerState =
+  | "idle"
+  | "reasoning"
+  | "ready"
+  | "executing"
+  | "replanning"
+  | "executed"
+  | "inconsistent"
+  | "aborted"
+  | "error";
+
+export interface PlannerSummary {
+  name: string;
+  domain?: string;
+  kind: string;
+  state: PlannerState;
+}
+
+export interface PlannerSnapshot extends PlannerSummary {
+  error?: string;
+  plan?: unknown;
+}
+
 export type CoCoValue =
   | null
   | boolean
@@ -53,16 +89,13 @@ export interface NewCoCoObject {
   values?: Record<string, TimedValue>;
 }
 
-export interface CoCoRule {
-  name: string;
-  content: string;
-}
-
 export type ObjectHistory = Record<string, TimedValue[]>;
 
 export type CoCoEvent =
   | { type: "class-created"; class: CoCoClass }
   | { type: "rule-created"; rule: CoCoRule }
+  | { type: "domain-created"; domain: CoCoDomain }
+  | { type: "planner-updated"; planner: PlannerSnapshot }
   | { type: "object-created"; object: CoCoObject }
   | { type: "class-added-to-object"; object_id: string; class_name: string }
   | { type: "properties-updated"; object_id: string; properties: Record<string, CoCoValue> }
