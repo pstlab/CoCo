@@ -17,7 +17,7 @@
 //! ```no_run
 //! use coco::{
 //!     db::{Database, DatabaseError},
-//!     model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue},
+//!     model::{CoCoClass, CoCoDomain, CoCoObject, CoCoRule, CoCoValue, TimedValue},
 //! };
 //! use jiff::Timestamp;
 //! use std::collections::{HashMap, HashSet};
@@ -37,6 +37,12 @@
 //!     }
 //!     async fn get_rules(&self) -> Result<Vec<CoCoRule>, DatabaseError> {
 //!         Ok(Vec::new())
+//!     }
+//!     async fn create_domain(&self, _domain: &CoCoDomain) -> Result<(), DatabaseError> {
+//!        Ok(())
+//!     }
+//!     async fn get_domains(&self) -> Result<Vec<CoCoDomain>, DatabaseError> {
+//!        Ok(Vec::new())
 //!     }
 //!     async fn create_object(&self, object: &CoCoObject) -> Result<String, DatabaseError> {
 //!         Ok(object.id.clone().unwrap_or_else(|| "generated-id".to_owned()))
@@ -83,7 +89,7 @@
 //! }
 //! ```
 
-use crate::model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue};
+use crate::model::{CoCoClass, CoCoDomain, CoCoObject, CoCoRule, CoCoValue, TimedValue};
 use jiff::Timestamp;
 use std::{
     collections::{HashMap, HashSet},
@@ -116,6 +122,15 @@ pub trait Database: Clone + Send + Sync + 'static {
 
     /// Loads all persisted [`CoCoRule`] definitions.
     fn get_rules(&self) -> impl Future<Output = Result<Vec<CoCoRule>, DatabaseError>> + Send;
+
+    /// Persists a new [`CoCoDomain`] definition.
+    ///
+    /// Implementations should return [`DatabaseError::AlreadyExists`] if a
+    /// domain with the same [`CoCoDomain::name`] is already stored.
+    fn create_domain(&self, domain: &CoCoDomain) -> impl Future<Output = Result<(), DatabaseError>> + Send;
+
+    /// Loads all persisted [`CoCoDomain`] definitions.
+    fn get_domains(&self) -> impl Future<Output = Result<Vec<CoCoDomain>, DatabaseError>> + Send;
 
     /// Persists a new [`CoCoObject`] and returns its assigned identifier.
     ///

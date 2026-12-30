@@ -20,20 +20,18 @@ name = "coco-server"
 required-features = ["cli"]
 
 [features]
-default = ["mongodb", "consonance"]
+default = ["mongodb"]
 mongodb = ["dep:mongodb"]
 consonance = ["dep:consonance", "dep:rug", "dep:semitone"]
 server = ["dep:axum", "dep:jsonwebtoken", "dep:argon2", "tokio/net"]
-mqtt = ["dep:rumqttc", "tokio/time"]
+mqtt = ["dep:rumqttc"]
 fcm = ["server", "dep:reqwest", "dep:yup-oauth2"]
-time = ["tokio/time", "tokio/macros"]
+time = []
 ollama = ["dep:reqwest"]
 cli = [
     "mongodb",
-    "consonance",
     "server",
     "dep:tracing-subscriber",
-    "tokio/macros",
     "tokio/rt-multi-thread",
     "dep:tower-http",
 ]
@@ -47,7 +45,7 @@ serde_json = "1.0.157"
 tracing = "0.1.45"
 
 mongodb = { version = "3.11.0", optional = true }
-consonance = { version = "0.1.1", optional = true }
+consonance = { version = "0.1.2", optional = true }
 rug = { version = "1.31.1", optional = true }
 semitone = { version = "0.0.63", optional = true }
 axum = { version = "0.8.9", features = ["ws"], optional = true }

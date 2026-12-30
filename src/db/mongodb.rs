@@ -1,6 +1,6 @@
 use crate::{
     db::{Database, DatabaseError},
-    model::{CoCoClass, CoCoObject, CoCoRule, CoCoValue, TimedValue, object_from_json, resolve_hierarchy, value_from_json},
+    model::{CoCoClass, CoCoDomain, CoCoObject, CoCoRule, CoCoValue, TimedValue, object_from_json, resolve_hierarchy, value_from_json},
 };
 use jiff::Timestamp;
 use mongodb::{
@@ -29,8 +29,11 @@ impl MongoDB {
         let classes_index = IndexModel::builder().keys(doc! { "name": 1 }).options(unique.clone()).build();
         db.collection::<Document>("classes").create_index(classes_index).await?;
 
-        let rules_index = IndexModel::builder().keys(doc! { "name": 1 }).options(unique).build();
+        let rules_index = IndexModel::builder().keys(doc! { "name": 1 }).options(unique.clone()).build();
         db.collection::<Document>("rules").create_index(rules_index).await?;
+
+        let domains_index = IndexModel::builder().keys(doc! { "name": 1 }).options(unique).build();
+        db.collection::<Document>("domains").create_index(domains_index).await?;
 
         let object_data_index = IndexModel::builder().keys(doc! { "object_id": 1, "timestamp": -1 }).build();
         db.collection::<Document>("object_data").create_index(object_data_index).await?;
@@ -81,6 +84,20 @@ impl Database for MongoDB {
             rules.push(cursor.deserialize_current()?);
         }
         Ok(rules)
+    }
+
+    async fn create_domain(&self, domain: &CoCoDomain) -> Result<(), DatabaseError> {
+        self.db.collection::<CoCoDomain>("domains").insert_one(domain).await?;
+        Ok(())
+    }
+
+    async fn get_domains(&self) -> Result<Vec<CoCoDomain>, DatabaseError> {
+        let mut cursor = self.db.collection::<CoCoDomain>("domains").find(doc! {}).await?;
+        let mut domains = Vec::new();
+        while cursor.advance().await? {
+            domains.push(cursor.deserialize_current()?);
+        }
+        Ok(domains)
     }
 
     async fn create_object(&self, object: &CoCoObject) -> Result<String, DatabaseError> {

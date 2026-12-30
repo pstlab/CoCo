@@ -115,53 +115,6 @@ pub struct CoCoClass {
     pub dynamic_properties: Option<HashMap<String, CoCoProperty>>,
 }
 
-/// An entity instance belonging to one or more [`CoCoClass`]es.
-///
-/// Because [`CoCoValue`] deserialization requires knowing the target class
-/// schema, `CoCoObject` does not implement [`Deserialize`] directly; use
-/// [`object_from_json`] (or [`crate::CoCo::parse_object`]) to parse JSON
-/// payloads safely.
-///
-/// # Serialization Note
-///
-/// Serializing a `CoCoObject` requires [`id`](Self::id) to be `Some(...)`;
-/// attempting to serialize an object whose `id` is `None` returns a
-/// serialization error.
-#[derive(Clone, Serialize, Debug)]
-pub struct CoCoObject {
-    /// Unique object identifier.
-    ///
-    /// May be `None` prior to insertion when the database backend is expected
-    /// to generate an identifier automatically.
-    #[serde(serialize_with = "serialize_id")]
-    pub id: Option<String>,
-    /// Set of class names this object directly belongs to (must be non-empty).
-    pub classes: HashSet<String>,
-    /// Current static property values keyed by property name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub properties: Option<HashMap<String, CoCoValue>>,
-    /// Latest dynamic (time-stamped) property values keyed by property name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub values: Option<HashMap<String, TimedValue>>,
-}
-
-/// A named CLIPS rule stored in the knowledge base and database.
-///
-/// [`fmt::Display`] formats the rule as its raw CLIPS [`content`](Self::content).
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub struct CoCoRule {
-    /// Unique rule name.
-    pub name: String,
-    /// Raw CLIPS `defrule` source definition.
-    pub content: String,
-}
-
-impl fmt::Display for CoCoRule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.content)
-    }
-}
-
 /// Declaration of a single static or dynamic property on a [`CoCoClass`].
 ///
 /// The [`kind`](Self::kind) field is flattened during JSON serialization so
@@ -310,6 +263,81 @@ impl CoCoPropertyKind {
             CoCoPropertyKind::ObjectArray { default, .. } => default.clone().map_or(CoCoValue::Null, CoCoValue::ObjectArray),
         }
     }
+}
+
+/// A named CLIPS rule stored in the knowledge base and database.
+///
+/// [`fmt::Display`] formats the rule as its raw CLIPS [`content`](Self::content).
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct CoCoRule {
+    /// Unique rule name.
+    pub name: String,
+    /// Raw CLIPS `defrule` source definition.
+    pub content: String,
+}
+
+impl fmt::Display for CoCoRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.content)
+    }
+}
+
+/// A named planning domain definition stored in the database and loaded into
+/// the planning runtime.
+///
+/// [`fmt::Display`] formats the domain as its raw [`content`](Self::content).
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct CoCoDomain {
+    /// Unique domain name.
+    pub name: String,
+    /// Optional human-readable description of the domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Planner language/backend identifier (e.g., `"riddle"`, `"pddl"`).
+    pub kind: String,
+    /// Raw domain source definition.
+    pub content: String,
+    /// Optional default list of predicate/action names dispatched as CLIPS
+    /// `planner-task` facts. When `None` or empty, all active plan tasks are
+    /// dispatched unless overridden in `planner-create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicates: Option<Vec<String>>,
+}
+
+impl fmt::Display for CoCoDomain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.content)
+    }
+}
+
+/// An entity instance belonging to one or more [`CoCoClass`]es.
+///
+/// Because [`CoCoValue`] deserialization requires knowing the target class
+/// schema, `CoCoObject` does not implement [`Deserialize`] directly; use
+/// [`object_from_json`] (or [`crate::CoCo::parse_object`]) to parse JSON
+/// payloads safely.
+///
+/// # Serialization Note
+///
+/// Serializing a `CoCoObject` requires [`id`](Self::id) to be `Some(...)`;
+/// attempting to serialize an object whose `id` is `None` returns a
+/// serialization error.
+#[derive(Clone, Serialize, Debug)]
+pub struct CoCoObject {
+    /// Unique object identifier.
+    ///
+    /// May be `None` prior to insertion when the database backend is expected
+    /// to generate an identifier automatically.
+    #[serde(serialize_with = "serialize_id")]
+    pub id: Option<String>,
+    /// Set of class names this object directly belongs to (must be non-empty).
+    pub classes: HashSet<String>,
+    /// Current static property values keyed by property name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<HashMap<String, CoCoValue>>,
+    /// Latest dynamic (time-stamped) property values keyed by property name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub values: Option<HashMap<String, TimedValue>>,
 }
 
 /// Typed runtime value stored for a static or dynamic property on a [`CoCoObject`].

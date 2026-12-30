@@ -395,9 +395,9 @@ dependencies = [
 
 [[package]]
 name = "consonance"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6a56da08aa062d0a6e43a5617aadc52e9740198ec46660c779d417926a8b14f"
+checksum = "bd1edcdbf6ad6efc4b4967b811d7e20636dfd84bda30312d558842bca954b621"
 dependencies = [
  "riddle-lang",
  "rug",
