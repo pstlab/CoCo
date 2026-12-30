@@ -162,7 +162,7 @@ export function CoCoPlanner(store: CoCoStore, plannerName: string): VNode {
   ]);
 }
 
-function renderExecutionView(planner: PlannerSnapshot, cPlan: ConsonancePlan | null): VNode {
+function renderExecutionView(_planner: PlannerSnapshot, cPlan: ConsonancePlan | null): VNode {
   if (!cPlan) {
     return h("p.text-muted", "No plan snapshot available yet.");
   }
