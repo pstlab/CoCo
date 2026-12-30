@@ -36,7 +36,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@pstlab/coco": "^0.1.0",
+    "@pstlab/coco": "^0.1.1",
     "echarts": "^6.1.0",
     "highlight.js": "^11.12.0",
     "mermaid": "^13.0.0",

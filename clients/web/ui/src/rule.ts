@@ -19,6 +19,8 @@ hljs.registerLanguage("clips", (api) => ({
     ].join(" "),
     built_in: [
       "set-values", "prompt",
+      "planner-create", "planner-tell", "planner-start", "planner-stop",
+      "planner-task-start", "planner-task-end", "planner-task-delay", "planner-task-fail",
       "printout", "println", "format",
       "create$", "length$", "member$", "nth$", "insert$", "delete$", "replace$", "subseq$",
       "eq", "neq", "min", "max", "abs", "float", "integer", "round", "mod", "div",
