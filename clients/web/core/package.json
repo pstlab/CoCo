@@ -1,6 +1,6 @@
 {
   "name": "@pstlab/coco",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "sideEffects": false,
   "description": "TypeScript client for the CoCo (Combined deduCtiOn and abduCtiOn) cognitive architecture",
@@ -10,10 +10,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./fcm": {
-      "types": "./dist/modules/fcm.d.ts",
-      "import": "./dist/modules/fcm.js"
     }
   },
   "repository": {
@@ -22,10 +18,12 @@
     "directory": "clients/web/core"
   },
   "keywords": [
+    "coco",
     "reasoner",
-    "api",
+    "planning",
     "abduction",
-    "deduction"
+    "deduction",
+    "api"
   ],
   "author": "Riccardo De Benedictis",
   "license": "MIT",
